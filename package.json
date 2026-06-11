@@ -10,7 +10,7 @@
     "dev": "node --watch src/server.js",
     "worker": "node src/queues/worker.js",
     "audit": "npm audit --audit-level=moderate",
-    "test": "node --test --test-reporter=spec \"src/tests/**/*.test.js\""
+    "test": "node --require ./src/tests/_setup.js --test --test-reporter=spec \"src/tests/**/*.test.js\""
   },
   "engines": {
     "node": ">=20.0.0"
