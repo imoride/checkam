@@ -40,7 +40,8 @@ async function build() {
   }))
 
   await app.register(require('./routes/webhooks/whatsapp'))
-  // Paystack webhook + admin routes land in Phase 2/3.
+  await app.register(require('./routes/webhooks/paystack'))
+  // Admin routes land in Phase 3.
 
   app.setErrorHandler((err, req, reply) => {
     logger.error({ err: err.message, url: req.url }, 'unhandled error')

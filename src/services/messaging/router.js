@@ -115,8 +115,15 @@ async function dispatch({ wa_id, message }) {
 
 async function enqueueDetectSubmission({ wa_id, message }) {
   await wa.safeSend(wa.sendText, wa_id, '🔍 Analyzing... give me 30 seconds.')
-  // TODO Phase 2: queue 'process-submission' job with this payload.
-  logger.info({ wa_id, type: message.type }, 'detect submission received (queue stub)')
+  const queues = require('../../queues')
+  const content = await extractContent(message)
+  await queues.enqueueSubmission({
+    user_phone: wa_id,
+    message_type: message.type,
+    message_id: message.id,
+    url: content.url || null,
+    content
+  })
 }
 
 async function enqueueReportSubmission({ wa_id, message }) {
@@ -125,8 +132,31 @@ async function enqueueReportSubmission({ wa_id, message }) {
     wa_id,
     '⚠️ Recording your report. Thank you for protecting others. I may follow up with a few questions.'
   )
-  // TODO Phase 2: queue 'process-report' job (free flow).
-  logger.info({ wa_id, type: message.type }, 'report submission received (queue stub)')
+  const queues = require('../../queues')
+  const content = await extractContent(message)
+  await queues.enqueueReport({
+    user_phone: wa_id,
+    audio_url: content.audioUrl,
+    audio_duration: content.audioDuration,
+    description: content.text,
+    screenshot_urls: (content.images || []).map((i) => i.url).filter(Boolean)
+  })
+}
+
+// Phase 2 stub: hydrates a message into the normalized content shape the
+// pipeline expects. Real WhatsApp media download is added by Phase 3 media
+// pipeline (yt-dlp + ffmpeg). For now we forward IDs so the worker can lazy-fetch.
+async function extractContent(message) {
+  const out = {}
+  if (message.type === 'text') {
+    out.text = message.text?.body || ''
+    const urlMatch = out.text.match(URL_REGEX)
+    if (urlMatch) out.url = urlMatch[0]
+  }
+  if (message.type === 'image') out.images = [{ wa_media_id: message.image?.id }]
+  if (message.type === 'video') out.video = { wa_media_id: message.video?.id }
+  if (message.type === 'audio') out.audioWaId = message.audio?.id
+  return out
 }
 
 async function handleFindStep({ wa_id, message, state }) {

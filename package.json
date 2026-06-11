@@ -10,7 +10,7 @@
     "dev": "node --watch src/server.js",
     "worker": "node src/queues/worker.js",
     "audit": "npm audit --audit-level=moderate",
-    "test": "node --test src/tests"
+    "test": "node --test --test-reporter=spec \"src/tests/**/*.test.js\""
   },
   "engines": {
     "node": ">=20.0.0"
@@ -27,7 +27,8 @@
     "pino": "9.5.0",
     "pino-pretty": "11.3.0",
     "dotenv": "16.4.5",
-    "zod": "3.23.8"
+    "zod": "3.23.8",
+    "sharp": "0.33.5"
   },
   "devDependencies": {}
 }
