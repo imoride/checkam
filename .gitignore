@@ -1,0 +1,16 @@
+node_modules/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+dist/
+build/
+.DS_Store
+logs/
+*.log
+.cache/
+coverage/
+dashboard/dist/
+dashboard/node_modules/

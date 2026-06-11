@@ -1,0 +1,65 @@
+'use strict'
+
+require('dotenv').config()
+const { z } = require('zod')
+
+const schema = z.object({
+  NODE_ENV: z.enum(['development', 'staging', 'production']).default('development'),
+  PORT: z.coerce.number().default(3000),
+  BASE_URL: z.string().url().default('http://localhost:3000'),
+  WEBHOOK_PATH: z.string().default('/webhook/whatsapp'),
+  PAYSTACK_WEBHOOK_PATH: z.string().default('/webhook/paystack'),
+
+  WHATSAPP_ACCESS_TOKEN: z.string().min(1),
+  WHATSAPP_PHONE_NUMBER_ID: z.string().min(1),
+  WHATSAPP_BUSINESS_ACCOUNT_ID: z.string().min(1),
+  WHATSAPP_VERIFY_TOKEN: z.string().min(1),
+  WHATSAPP_APP_SECRET: z.string().min(1),
+
+  SUPABASE_URL: z.string().url(),
+  SUPABASE_ANON_KEY: z.string().min(1),
+  SUPABASE_SERVICE_ROLE_KEY: z.string().min(1),
+
+  ANTHROPIC_API_KEY: z.string().min(1),
+  CLAUDE_MODEL: z.string().default('claude-opus-4-7'),
+
+  PAYSTACK_SECRET_KEY: z.string().min(1),
+  PAYSTACK_PUBLIC_KEY: z.string().min(1),
+  PAYSTACK_WEBHOOK_SECRET: z.string().min(1),
+
+  REDIS_URL: z.string().min(1),
+
+  VOICE_PROVIDER: z.enum(['replicate', 'speechbrain', 'modal']).default('replicate'),
+  REPLICATE_API_TOKEN: z.string().optional(),
+  REPLICATE_VOICE_MODEL: z.string().optional(),
+
+  JWT_SECRET: z.string().min(32),
+  ADMIN_PASSWORD_SALT: z.string().min(8),
+  ADMIN_EMAIL: z.string().email().default('senator@checkam.ng'),
+  ENCRYPTION_KEY: z.string().min(32),
+  PHONE_HASH_SALT: z.string().min(8),
+
+  ENABLE_VOICE_FINGERPRINTING: z.coerce.boolean().default(true),
+  ENABLE_VIDEO_DOWNLOAD: z.coerce.boolean().default(true),
+  ENABLE_FACEBOOK_FETCH: z.coerce.boolean().default(true),
+  ENABLE_ADMIN_DASHBOARD: z.coerce.boolean().default(true),
+
+  UNLOCK_PRICE_KOBO: z.coerce.number().default(100000),
+  MULTI_CANDIDATE_UNLOCK_PRICE_KOBO: z.coerce.number().default(100000),
+  FIND_AREA_UNLOCK_PRICE_KOBO: z.coerce.number().default(50000),
+  BULK_UNLOCK_PRICE_KOBO: z.coerce.number().default(800000),
+
+  RATE_LIMIT_PER_USER_HOUR: z.coerce.number().default(10),
+  RATE_LIMIT_PER_IP_MINUTE: z.coerce.number().default(60)
+})
+
+let parsed
+try {
+  parsed = schema.parse(process.env)
+} catch (err) {
+  // eslint-disable-next-line no-console
+  console.error('Environment validation failed:', err.errors)
+  process.exit(1)
+}
+
+module.exports = parsed
