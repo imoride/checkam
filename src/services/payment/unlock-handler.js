@@ -1,10 +1,18 @@
 'use strict'
 
+// Reveal-handler: invoked by the Paystack webhook after charge.success.
+// Sends the unmasked agent details and schedules the 24h follow-up.
+// (File kept at the old path so existing imports keep working; functions renamed
+// to reveal-* internally. The Paystack webhook route still calls unlockSubmission
+// — alias preserved at module.exports.)
+
 const supabase = require('../../config/supabase')
 const logger = require('../../utils/logger')
 const wa = require('../messaging/whatsapp-send')
+const { revealMessage } = require('../matching/verdict-generator')
+const { scheduleFollowUp } = require('../../queues')
 
-async function unlockSubmission({ submission_id, reference, user_phone, amount_kobo }) {
+async function revealSubmission({ submission_id, reference, user_phone, amount_kobo }) {
   const { data: submission, error } = await supabase
     .from('submissions')
     .update({ paid_unlock: true, paystack_reference: reference })
@@ -16,77 +24,71 @@ async function unlockSubmission({ submission_id, reference, user_phone, amount_k
     return false
   }
 
-  const contacts = await resolveUnlockContacts(submission)
-  const body = formatUnlockMessage(submission, contacts)
-  await wa.safeSend(wa.sendText, user_phone, body)
+  const agents = await resolveRevealedAgents(submission)
+  await wa.safeSend(wa.sendText, user_phone, revealMessage(agents))
 
   await supabase.from('audit_log').insert({
-    action: 'UNLOCK_DELIVERED',
+    action: 'REVEAL_DELIVERED',
     target: submission_id,
     metadata: { reference, amount_kobo, kind: 'detect' }
   })
+
+  // 24h follow-up for rental status tracking (v3 spec).
+  await scheduleFollowUp({ submission_id, user_phone })
   return true
 }
 
-async function resolveUnlockContacts(submission) {
+async function resolveRevealedAgents(submission) {
   const agentIds = []
   if (submission.matched_agent_id) agentIds.push(submission.matched_agent_id)
   for (const c of submission.candidates || []) if (c.agent_id) agentIds.push(c.agent_id)
 
-  if (!agentIds.length) return []
+  const unique = [...new Set(agentIds)]
+  if (!unique.length) return []
 
-  const [{ data: agents }, { data: phones }] = await Promise.all([
-    supabase.from('agents').select('id, display_name, primary_handle, primary_platform, trust_score, status').in('id', agentIds),
-    supabase.from('agent_phones').select('agent_id, phone_e164').in('agent_id', agentIds)
+  const [{ data: agents }, { data: phones }, { data: listings }] = await Promise.all([
+    supabase.from('agents').select('id, display_name, primary_handle, trust_score, status, first_seen_at').in('id', unique),
+    supabase.from('agent_phones').select('agent_id, phone_e164').in('agent_id', unique),
+    supabase.from('listings').select('agent_id, source_platform, first_seen_at, price_naira').in('agent_id', unique).order('first_seen_at', { ascending: true })
   ])
 
-  return (agents || []).map((a) => ({
-    ...a,
-    phones: (phones || []).filter((p) => p.agent_id === a.id).map((p) => p.phone_e164)
-  }))
+  return (agents || []).map((a) => {
+    const myListings = (listings || []).filter((l) => l.agent_id === a.id)
+    return {
+      agent_id: a.id,
+      name: a.display_name || a.primary_handle || 'Unnamed agent',
+      phones: (phones || []).filter((p) => p.agent_id === a.id).map((p) => p.phone_e164),
+      platforms: [...new Set(myListings.map((l) => l.source_platform).filter(Boolean))],
+      trust_score: a.trust_score,
+      first_seen: myListings[0]?.first_seen_at || a.first_seen_at,
+      first_price: myListings[0]?.price_naira
+    }
+  })
 }
 
-function formatUnlockMessage(submission, contacts) {
-  if (!contacts.length) {
-    return '🔓 Unlock processed, but no verified contact details are linked to this match yet.\nWe will follow up as soon as we have them.'
-  }
-  const lines = contacts.map((c, i) => {
-    const phones = c.phones.length ? c.phones.join(', ') : '—'
-    return `${i + 1}. ${c.display_name || c.primary_handle || 'Unnamed agent'}\n` +
-           `   📞 ${phones}\n` +
-           `   📍 Platform: ${c.primary_platform || 'unknown'}\n` +
-           `   🛡️ Trust score: ${c.trust_score ?? 'n/a'}`
-  }).join('\n\n')
-
-  return (
-    '🔓 UNLOCK SUCCESSFUL\n\n' +
-    lines + '\n\n' +
-    '⚠️ SAFETY REMINDERS:\n' +
-    '✓ Inspect in person, in daylight\n' +
-    '✓ Bring someone with you\n' +
-    '✓ Confirm THIS specific unit is available\n' +
-    '✓ Never pay deposit before meeting landlord\n\n' +
-    'After your inspection I will follow up to ask how it went.'
-  )
-}
-
-async function unlockFindSearch({ search_id, reference, user_phone }) {
+async function revealFindSearch({ search_id, reference, user_phone }) {
   await supabase
     .from('area_searches')
     .update({ paid_unlock: true, paystack_reference: reference })
     .eq('id', search_id)
 
   await supabase.from('audit_log').insert({
-    action: 'FIND_UNLOCK_DELIVERED',
+    action: 'FIND_REVEAL_DELIVERED',
     target: search_id,
     metadata: { reference }
   })
-  // Find unlock message is composed by the Find flow handler when it consumes this state.
   await wa.safeSend(
     wa.sendText,
     user_phone,
-    '🔓 Area unlock successful. Send the word AGENTS to get the full list.'
+    '🔓 Area reveal successful. Send the word AGENTS to get the full list.'
   )
 }
 
-module.exports = { unlockSubmission, unlockFindSearch, formatUnlockMessage }
+module.exports = {
+  // new names
+  revealSubmission,
+  revealFindSearch,
+  // legacy aliases — keep the existing webhook handler working without churn
+  unlockSubmission: revealSubmission,
+  unlockFindSearch: revealFindSearch
+}

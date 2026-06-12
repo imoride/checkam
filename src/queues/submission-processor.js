@@ -8,8 +8,6 @@ const scammerCheck = require('../services/matching/scammer-check')
 const { findMatches } = require('../services/matching/candidate-finder')
 const { generate } = require('../services/matching/verdict-generator')
 const wa = require('../services/messaging/whatsapp-send')
-const { initializeUnlock } = require('../services/payment/paystack-init')
-const { scheduleFollowUp } = require('./index')
 
 async function processSubmission(job) {
   const { user_phone, message_type, content, message_id, url } = job.data
@@ -72,29 +70,14 @@ async function processSubmission(job) {
     logger.error({ err: err.message, submission_id }, 'persist signals failed')
   )
 
-  // 7. Send verdict + payment link if required.
+  // 7. Send the FREE preview verdict (with masked details and REVEAL CTA).
+  //    Paystack link is generated only when the user explicitly replies REVEAL —
+  //    handled in router.js. This restructures the conversion funnel from
+  //    "pay-to-see-anything" to "see-the-value, then-pay-to-reveal".
   await wa.safeSend(wa.sendText, user_phone, verdict.message)
 
-  if (verdict.requires_payment && submission_id) {
-    try {
-      const kind = verdict.verdict_type === 'MULTI_CANDIDATE' ? 'multi' : 'detect'
-      const { payment_url } = await initializeUnlock({
-        submission_id,
-        user_phone,
-        amount_kobo: verdict.unlock_price_kobo,
-        kind
-      })
-      await wa.safeSend(wa.sendText, user_phone, `💳 Unlock here: ${payment_url}`, { preview_url: true })
-    } catch (err) {
-      logger.error({ err: err.message }, 'paystack init failed')
-      // TODO(blocked-on-credentials): real Paystack init requires PAYSTACK_SECRET_KEY.
-    }
-  }
-
-  // 8. Schedule 24h follow-up for any paid unlock candidate flow.
-  if (verdict.requires_payment && submission_id) {
-    await scheduleFollowUp({ submission_id, user_phone })
-  }
+  // 8. Schedule the 24h follow-up only AFTER a successful reveal (see reveal-handler).
+  //    No premature follow-up here.
 
   return { submission_id, verdict_type: verdict.verdict_type, confidence: verdict.confidence }
 }

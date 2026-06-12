@@ -3,7 +3,7 @@
 const env = require('../../config/env')
 const logger = require('../../utils/logger')
 const { verifyWebhookSignature, expectedAmount } = require('../../services/payment/paystack-verify')
-const { unlockSubmission, unlockFindSearch } = require('../../services/payment/unlock-handler')
+const { revealSubmission, revealFindSearch } = require('../../services/payment/unlock-handler')
 
 async function plugin(fastify) {
   fastify.post(env.PAYSTACK_WEBHOOK_PATH, async (req, reply) => {
@@ -34,14 +34,14 @@ async function handle(event) {
   }
 
   if (kind === 'detect' || kind === 'multi') {
-    await unlockSubmission({
+    await revealSubmission({
       submission_id: metadata.submission_id,
       reference: data.reference,
       user_phone: metadata.user_phone,
       amount_kobo: data.amount
     })
   } else if (kind === 'find') {
-    await unlockFindSearch({
+    await revealFindSearch({
       search_id: metadata.search_id,
       reference: data.reference,
       user_phone: metadata.user_phone
