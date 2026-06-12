@@ -28,8 +28,15 @@ async function build() {
 
   await app.register(require('@fastify/sensible'))
   await app.register(require('@fastify/cors'), {
-    origin: ['https://checkam.ng', 'https://admin.checkam.ng', /localhost/],
-    credentials: true
+    origin: [
+      'https://checkam.ng',
+      'https://admin.checkam.ng',
+      'https://checkam-admin.onrender.com',
+      /localhost/
+    ],
+    credentials: true,
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS']
   })
 
   app.get('/health', async () => ({
@@ -41,7 +48,7 @@ async function build() {
 
   await app.register(require('./routes/webhooks/whatsapp'))
   await app.register(require('./routes/webhooks/paystack'))
-  // Admin routes land in Phase 3.
+  await app.register(require('./routes/admin'))
 
   app.setErrorHandler((err, req, reply) => {
     logger.error({ err: err.message, url: req.url }, 'unhandled error')
