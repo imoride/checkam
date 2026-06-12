@@ -5,6 +5,7 @@ const env = require('../../config/env')
 const logger = require('../../utils/logger')
 const wa = require('../../services/messaging/whatsapp-send')
 const router = require('../../services/messaging/router')
+const eventLog = require('../../utils/event-log')
 
 function verifySignature(req) {
   const signature = req.headers['x-hub-signature-256']
@@ -41,10 +42,19 @@ async function plugin(fastify) {
 
   // POST = inbound events
   fastify.post(env.WEBHOOK_PATH, async (req, reply) => {
-    if (env.NODE_ENV === 'production' && !verifySignature(req)) {
-      logger.warn('whatsapp webhook signature invalid')
+    const sigOk = verifySignature(req)
+    if (env.NODE_ENV === 'production' && !sigOk) {
+      logger.warn({
+        provided: req.headers['x-hub-signature-256']?.slice(0, 24),
+        body_bytes: (req.rawBody || '').length
+      }, 'whatsapp webhook signature invalid')
+      eventLog.pushError(new Error('signature_invalid'), {
+        type: 'webhook',
+        provided_prefix: req.headers['x-hub-signature-256']?.slice(0, 24)
+      })
       return reply.code(401).send({ error: 'invalid signature' })
     }
+    eventLog.pushEvent({ type: 'webhook_received', sig_ok: sigOk })
 
     // Ack immediately — WhatsApp requires <5s.
     reply.code(200).send({ status: 'received' })
@@ -52,6 +62,7 @@ async function plugin(fastify) {
     // Process out-of-band so we never block the ack.
     setImmediate(() => processWebhookBody(req.body).catch((err) => {
       logger.error({ err: err.message }, 'webhook processing failed')
+      eventLog.pushError(err, { type: 'webhook_processing' })
     }))
   })
 }

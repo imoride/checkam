@@ -2,6 +2,7 @@
 
 const { request } = require('../../config/whatsapp')
 const logger = require('../../utils/logger')
+const eventLog = require('../../utils/event-log')
 
 // WhatsApp Cloud API hard limits (v21.0). Source: developers.facebook.com.
 // Hit any of these and the API returns #131009 OAuthException 400.
@@ -152,8 +153,10 @@ async function safeSend(fn, to, ...args) {
   } catch (err) {
     if (err instanceof WhatsAppValidationError) {
       logger.error({ err: err.message, field: err.field, length: err.length, to }, 'whatsapp validation failed — payload not sent')
+      eventLog.pushError(err, { type: 'wa_validation', field: err.field, length: err.length, to_last4: String(to).slice(-4) })
     } else {
       logger.error({ err: err.message, to, fn: fn.name }, 'whatsapp send failed')
+      eventLog.pushError(err, { type: 'wa_send', fn: fn.name, to_last4: String(to).slice(-4) })
     }
     return null
   }
