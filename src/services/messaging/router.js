@@ -17,20 +17,27 @@ const FLOWS = {
 const URL_REGEX = /https?:\/\/\S+/i
 
 async function sendWelcome(to) {
-  await wa.safeSend(
-    wa.sendList,
+  return wa.sendInteractiveOrFallback({
     to,
-    menus.WELCOME_BODY,
-    menus.WELCOME_LIST_SECTIONS,
-    'Menu',
-    { footer: menus.WELCOME_FOOTER }
-  )
+    interactive: () => wa.sendList(
+      to,
+      menus.WELCOME_BODY,
+      menus.WELCOME_LIST_SECTIONS,
+      'Menu',
+      { footer: menus.WELCOME_FOOTER }
+    ),
+    fallbackText: menus.WELCOME_TEXT_FALLBACK
+  })
 }
 
 async function sendIntro(to, body) {
-  // Body already includes nav footer; we still send quick-reply buttons for tap-style cancellation.
-  // WA caps interactive body at 1024 chars. Our intros are well under.
-  await wa.safeSend(wa.sendButtons, to, body, menus.NAV_BUTTONS)
+  // Body already includes nav footer. We try buttons; if WhatsApp rejects the
+  // interactive payload for any reason, the plain-text body still reaches them.
+  return wa.sendInteractiveOrFallback({
+    to,
+    interactive: () => wa.sendButtons(to, body, menus.NAV_BUTTONS),
+    fallbackText: body
+  })
 }
 
 async function startDetect(to) {
@@ -163,6 +170,15 @@ async function handleFollowUpReply(to, id) {
 }
 
 async function dispatch({ wa_id, message }) {
+  logger.info({
+    wa_id, type: message.type,
+    text_preview: message.text?.body ? message.text.body.slice(0, 60) : null,
+    interactive_id: message.interactive?.button_reply?.id || message.interactive?.list_reply?.id || null
+  }, 'router dispatch')
+
+  // Last-inbound timestamp for /diagnose visibility.
+  session.markInbound(wa_id).catch(() => {})
+
   // 1. ALWAYS check MENU / CANCEL / REVEAL keywords BEFORE any flow logic.
   if (message.type === 'text') {
     const kw = nav.detectKeyword(message.text?.body)

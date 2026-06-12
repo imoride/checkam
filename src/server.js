@@ -48,7 +48,15 @@ async function build() {
 
   await app.register(require('./routes/webhooks/whatsapp'))
   await app.register(require('./routes/webhooks/paystack'))
-  await app.register(require('./routes/admin'))
+  await app.register(require('./routes/diagnose'))
+
+  // Admin routes are isolated in their own try so a missing dep can never take
+  // down the whole bot. If admin fails to register, the WhatsApp webhook still works.
+  try {
+    await app.register(require('./routes/admin'))
+  } catch (err) {
+    logger.error({ err: err.message }, 'admin route registration failed — continuing without admin')
+  }
 
   app.setErrorHandler((err, req, reply) => {
     logger.error({ err: err.message, url: req.url }, 'unhandled error')

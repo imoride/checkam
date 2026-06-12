@@ -1,5 +1,7 @@
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import Login from './pages/Login.jsx'
+import ForgotPassword from './pages/ForgotPassword.jsx'
+import ResetPassword from './pages/ResetPassword.jsx'
 import Overview from './pages/Overview.jsx'
 import Submissions from './pages/Submissions.jsx'
 import Agents from './pages/Agents.jsx'
@@ -16,8 +18,10 @@ function Protected({ children }) {
 export default function App() {
   return (
     <Routes>
-      <Route path="/login"       element={<Login />} />
-      <Route path="/"            element={<Protected><Overview /></Protected>} />
+      <Route path="/login"            element={<Login />} />
+      <Route path="/forgot-password"  element={<ForgotPassword />} />
+      <Route path="/reset-password"   element={<ResetPassword />} />
+      <Route path="/"                 element={<Protected><Overview /></Protected>} />
       <Route path="/submissions" element={<Protected><Submissions /></Protected>} />
       <Route path="/agents"      element={<Protected><Agents /></Protected>} />
       <Route path="/seeding"     element={<Protected><Seeding /></Protected>} />

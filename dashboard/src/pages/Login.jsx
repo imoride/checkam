@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 import { auth } from '../lib/api.js'
 
 export default function Login() {
@@ -67,6 +67,7 @@ export default function Login() {
             <button disabled={loading} className="w-full mt-1 px-3 py-2 rounded-md bg-accent-blue text-ink-900 font-medium text-sm hover:brightness-110 transition disabled:opacity-50">
               {loading ? 'Signing in…' : 'Continue'}
             </button>
+            <Link to="/forgot-password" className="block text-center text-xs text-ghost hover:text-bone">Forgot password?</Link>
           </form>
         ) : (
           <form onSubmit={submitTotp} className="space-y-3">

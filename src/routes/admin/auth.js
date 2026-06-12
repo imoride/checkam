@@ -1,6 +1,7 @@
 'use strict'
 
 const adminAuth = require('../../services/auth/admin-auth')
+const passwordReset = require('../../services/auth/password-reset')
 const supabase = require('../../config/supabase')
 const logger = require('../../utils/logger')
 
@@ -73,6 +74,48 @@ async function plugin(fastify) {
     // With pure JWT we can't truly revoke until we add a deny-list (Phase 4).
     // For now log the event and let the client drop tokens.
     logger.info({ ip: req.ip }, 'admin logout')
+    return { ok: true }
+  })
+
+  // --- Password reset ---
+
+  const forgotSchema = {
+    body: {
+      type: 'object',
+      required: ['email'],
+      properties: { email: { type: 'string', format: 'email', maxLength: 200 } },
+      additionalProperties: false
+    }
+  }
+  fastify.post('/admin/auth/forgot-password', { schema: forgotSchema }, async (req, reply) => {
+    const res = await passwordReset.requestReset({
+      email: req.body.email,
+      ip: req.ip,
+      user_agent: req.headers['user-agent']
+    })
+    // Always return ok to prevent account enumeration.
+    return { ok: true, message: 'If that email is registered, a reset link has been sent.' }
+  })
+
+  const resetSchema = {
+    body: {
+      type: 'object',
+      required: ['token', 'new_password'],
+      properties: {
+        token: { type: 'string', minLength: 32, maxLength: 200 },
+        new_password: { type: 'string', minLength: 12, maxLength: 200 }
+      },
+      additionalProperties: false
+    }
+  }
+  fastify.post('/admin/auth/reset-password', { schema: resetSchema }, async (req, reply) => {
+    const res = await passwordReset.consumeReset({
+      token: req.body.token,
+      new_password: req.body.new_password,
+      ip: req.ip,
+      user_agent: req.headers['user-agent']
+    })
+    if (!res.ok) return reply.code(400).send({ error: res.reason })
     return { ok: true }
   })
 }

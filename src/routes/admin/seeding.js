@@ -1,6 +1,7 @@
 'use strict'
 
-const { parse } = require('csv-parse/sync')
+// csv-parse is lazy-required inside the bulk-seed handler so a missing module
+// in production can never crash boot — it would only fail that one route.
 const supabase = require('../../config/supabase')
 const { requireAdmin } = require('../../utils/auth-middleware')
 const { normalizeNigerianPhone } = require('../../utils/crypto')
@@ -61,6 +62,10 @@ async function plugin(fastify) {
   fastify.post('/admin/seed/bulk', { preHandler: requireAdmin('admin') }, async (req, reply) => {
     const csv = typeof req.body?.csv === 'string' ? req.body.csv : null
     if (!csv) return reply.code(400).send({ error: 'csv_required' })
+
+    let parse
+    try { ({ parse } = require('csv-parse/sync')) }
+    catch (err) { return reply.code(500).send({ error: 'csv_module_missing', detail: err.message }) }
 
     let rows
     try { rows = parse(csv, { columns: true, skip_empty_lines: true, trim: true }) }

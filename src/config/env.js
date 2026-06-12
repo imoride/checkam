@@ -39,6 +39,11 @@ const schema = z.object({
   ENCRYPTION_KEY: z.string().min(32),
   PHONE_HASH_SALT: z.string().min(8),
 
+  RESEND_API_KEY: z.string().optional(),
+  // Allow either bare email or "Name <email@host>" — Resend accepts both.
+  ADMIN_RESET_EMAIL_FROM: z.string().min(3).default('CheckAm <no-reply@checkam.ng>'),
+  ADMIN_DASHBOARD_URL: z.string().url().default('https://checkam-admin.onrender.com'),
+
   ENABLE_VOICE_FINGERPRINTING: z.coerce.boolean().default(true),
   ENABLE_VIDEO_DOWNLOAD: z.coerce.boolean().default(true),
   ENABLE_FACEBOOK_FETCH: z.coerce.boolean().default(true),

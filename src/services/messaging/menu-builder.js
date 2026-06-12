@@ -92,10 +92,26 @@ const NAV_BUTTONS = [
   { id: 'nav:cancel', title: '❌ Cancel' }
 ]
 
+// Plain-text version used when interactive lists/buttons fail (eg WhatsApp
+// rejects payload, token issue, network blip). The user must always see SOME
+// reply — this is the safety net.
+const WELCOME_TEXT_FALLBACK =
+  WELCOME_BODY +
+  '\n\n' +
+  '1️⃣  🔍 Check a listing\n' +
+  '2️⃣  🏠 Find agents in your area\n' +
+  '3️⃣  ⚠️ Report a scammer\n' +
+  '4️⃣  ℹ️ How it works\n' +
+  '5️⃣  📞 Support\n\n' +
+  'Reply with 1, 2, 3, 4 or 5.\n\n' +
+  '━━━━━━━━━━━━━━━━━━\n' +
+  '❌ Reply CANCEL to stop'
+
 module.exports = {
   WELCOME_BODY,
   WELCOME_LIST_SECTIONS,
   WELCOME_FOOTER,
+  WELCOME_TEXT_FALLBACK,
   DETECT_INTRO,
   FIND_INTRO,
   REPORT_INTRO,

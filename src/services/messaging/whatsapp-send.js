@@ -144,7 +144,8 @@ async function markRead(message_id) {
 }
 
 // Wraps any send call so a transient network or validation error doesn't bring
-// down a queue worker mid-job. Validation errors still log loudly.
+// down a queue worker mid-job. Returns null on failure so the caller can
+// decide whether to fall back to a simpler message.
 async function safeSend(fn, to, ...args) {
   try {
     return await fn(to, ...args)
@@ -152,10 +153,20 @@ async function safeSend(fn, to, ...args) {
     if (err instanceof WhatsAppValidationError) {
       logger.error({ err: err.message, field: err.field, length: err.length, to }, 'whatsapp validation failed — payload not sent')
     } else {
-      logger.error({ err: err.message, to }, 'whatsapp send failed')
+      logger.error({ err: err.message, to, fn: fn.name }, 'whatsapp send failed')
     }
     return null
   }
+}
+
+// Send something — anything — to the user. Tries the interactive flavour first;
+// if that fails (WhatsApp rejects payload, token wrong, validator throws), falls
+// back to a plain-text version so the user always gets a reply.
+async function sendInteractiveOrFallback({ to, interactive, fallbackText }) {
+  const res = await safeSend(interactive)
+  if (res !== null) return res
+  logger.warn({ to }, 'interactive send failed — falling back to plain text')
+  return safeSend(sendText, to, fallbackText)
 }
 
 module.exports = {
@@ -164,6 +175,7 @@ module.exports = {
   sendList,
   markRead,
   safeSend,
+  sendInteractiveOrFallback,
   validateText,
   validateInteractiveBody,
   validateButtons,
