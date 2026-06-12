@@ -17,7 +17,7 @@ async function processFollowUp(job) {
   await wa.safeSend(
     wa.sendList,
     user_phone,
-    'Hi! Yesterday you unlocked a listing on CheckAm. How did the inspection go?',
+    'Hi! Yesterday you revealed a listing on CheckAm. How did the inspection go?',
     [
       {
         title: 'Inspection outcome',

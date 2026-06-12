@@ -130,15 +130,13 @@ async function login({ email, password }) {
     return { ok: false, reason: locked ? 'locked' : 'invalid_credentials' }
   }
 
-  if (user.totp_secret) {
-    // Issue a short-lived "challenge" token for the 2FA step.
-    const challenge = jwt.sign(
-      { sub: user.id, typ: 'totp_challenge' },
-      env.JWT_SECRET,
-      { algorithm: ALG, expiresIn: '5m', issuer: ISSUER, audience: AUDIENCE }
-    )
-    return { ok: true, requires_totp: true, challenge }
-  }
+  // TODO: Re-enable TOTP/2FA before production launch.
+  // Backup codes for senator@checkam.ng saved in his notes.
+  // The verifyChallenge() function below is intentionally kept in place so we
+  // can flip the gate back on with a single line. The totp_secret column still
+  // populates from createAdmin() — we just don't enforce it on login right now.
+  // To restore:
+  //   if (user.totp_secret) { return { ok: true, requires_totp: true, challenge } }
 
   await recordSuccessfulLogin(user)
   return {

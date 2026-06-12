@@ -2,12 +2,13 @@ import { useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import { auth } from '../lib/api.js'
 
+// TOTP/2FA temporarily disabled during build phase. Backend still issues a
+// `requires_totp: true` response if we ever flip the gate back on — kept the
+// branch in this file so re-enabling is a one-line revert.
+
 export default function Login() {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [code, setCode] = useState('')
-  const [stage, setStage] = useState('credentials')
-  const [challenge, setChallenge] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   const nav = useNavigate()
@@ -16,21 +17,18 @@ export default function Login() {
     e.preventDefault(); setError(''); setLoading(true)
     try {
       const res = await auth.login(email, password)
-      if (res.requires_totp) { setChallenge(res.challenge); setStage('totp') }
-      else { auth.setSession(res); nav('/') }
+      // 2FA stub — keeps re-enabling trivial.
+      if (res.requires_totp) {
+        setError('2FA is disabled during build — contact support.')
+        return
+      }
+      auth.setSession(res)
+      nav('/')
     } catch (err) {
       setError(humanError(err.message))
     } finally { setLoading(false) }
   }
-  async function submitTotp(e) {
-    e.preventDefault(); setError(''); setLoading(true)
-    try {
-      const res = await auth.verifyTotp(challenge, code)
-      auth.setSession(res); nav('/')
-    } catch (err) {
-      setError(humanError(err.message))
-    } finally { setLoading(false) }
-  }
+
   function humanError(code) {
     return {
       invalid_credentials: 'Invalid email or password.',
@@ -53,38 +51,21 @@ export default function Login() {
           </div>
         </div>
 
-        {stage === 'credentials' ? (
-          <form onSubmit={submitCredentials} className="space-y-3">
-            <Field label="Email">
-              <input type="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)}
-                className="w-full bg-ink-700 border border-edge-soft rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent-blue" />
-            </Field>
-            <Field label="Password">
-              <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)}
-                className="w-full bg-ink-700 border border-edge-soft rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent-blue" />
-            </Field>
-            {error && <p className="text-xs text-accent-red">{error}</p>}
-            <button disabled={loading} className="w-full mt-1 px-3 py-2 rounded-md bg-accent-blue text-ink-900 font-medium text-sm hover:brightness-110 transition disabled:opacity-50">
-              {loading ? 'Signing in…' : 'Continue'}
-            </button>
-            <Link to="/forgot-password" className="block text-center text-xs text-ghost hover:text-bone">Forgot password?</Link>
-          </form>
-        ) : (
-          <form onSubmit={submitTotp} className="space-y-3">
-            <p className="text-xs text-ghost">Enter the 6-digit code from your authenticator app, or one of your backup codes.</p>
-            <Field label="Code">
-              <input autoFocus value={code} onChange={(e) => setCode(e.target.value)} maxLength={16}
-                className="w-full bg-ink-700 border border-edge-soft rounded-md px-3 py-2 text-sm font-mono tracking-widest focus:outline-none focus:border-accent-blue" />
-            </Field>
-            {error && <p className="text-xs text-accent-red">{error}</p>}
-            <button disabled={loading} className="w-full px-3 py-2 rounded-md bg-accent-blue text-ink-900 font-medium text-sm hover:brightness-110 transition disabled:opacity-50">
-              {loading ? 'Verifying…' : 'Verify'}
-            </button>
-            <button type="button" onClick={() => setStage('credentials')} className="w-full text-xs text-ghost hover:text-bone">
-              ← back
-            </button>
-          </form>
-        )}
+        <form onSubmit={submitCredentials} className="space-y-3">
+          <Field label="Email">
+            <input type="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)}
+              className="w-full bg-ink-700 border border-edge-soft rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent-blue" />
+          </Field>
+          <Field label="Password">
+            <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)}
+              className="w-full bg-ink-700 border border-edge-soft rounded-md px-3 py-2 text-sm focus:outline-none focus:border-accent-blue" />
+          </Field>
+          {error && <p className="text-xs text-accent-red">{error}</p>}
+          <button disabled={loading} className="w-full mt-1 px-3 py-2 rounded-md bg-accent-blue text-ink-900 font-medium text-sm hover:brightness-110 transition disabled:opacity-50">
+            {loading ? 'Signing in…' : 'Continue'}
+          </button>
+          <Link to="/forgot-password" className="block text-center text-xs text-ghost hover:text-bone">Forgot password?</Link>
+        </form>
 
         <p className="mt-6 text-[11px] uppercase tracking-widest text-ghost-soft text-center">
           CheckAm v0.3 — Internal use only

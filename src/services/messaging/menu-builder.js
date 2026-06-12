@@ -92,20 +92,23 @@ const NAV_BUTTONS = [
   { id: 'nav:cancel', title: '❌ Cancel' }
 ]
 
-// Plain-text version used when interactive lists/buttons fail (eg WhatsApp
-// rejects payload, token issue, network blip). The user must always see SOME
-// reply — this is the safety net.
+// Plain-text version used when interactive lists/buttons fail. Also used as
+// the canonical welcome message so the user always sees the full menu inline,
+// even if the interactive list's clickable button isn't visible on their device.
 const WELCOME_TEXT_FALLBACK =
-  WELCOME_BODY +
-  '\n\n' +
-  '1️⃣  🔍 Check a listing\n' +
-  '2️⃣  🏠 Find agents in your area\n' +
-  '3️⃣  ⚠️ Report a scammer\n' +
-  '4️⃣  ℹ️ How it works\n' +
-  '5️⃣  📞 Support\n\n' +
+  '👋 Welcome to CheckAm\n\n' +
+  "Nigeria's housing trust platform.\n" +
+  'We protect you from rental scams.\n\n' +
+  'What do you need?\n\n' +
+  '1️⃣ 🔍 CHECK a listing\n' +
+  '2️⃣ 🏠 FIND agents in your area\n' +
+  '3️⃣ ⚠️ REPORT a scammer\n' +
+  '4️⃣ ℹ️ HOW it works\n' +
+  '5️⃣ 📞 SUPPORT\n\n' +
   'Reply with 1, 2, 3, 4 or 5.\n\n' +
   '━━━━━━━━━━━━━━━━━━\n' +
-  '❌ Reply CANCEL to stop'
+  '🔙 Reply MENU anytime to return\n' +
+  '❌ Reply CANCEL anytime to stop'
 
 module.exports = {
   WELCOME_BODY,
