@@ -9,7 +9,13 @@ const WELCOME_BODY =
   "👋 Welcome to CheckAm\n\n" +
   "Nigeria's housing trust platform.\n" +
   'We protect you from rental scams.\n\n' +
-  'What do you need?'
+  'What do you need?\n\n' +
+  '1️⃣ 🔍 CHECK a listing\n' +
+  '2️⃣ 🏠 FIND agents in your area\n' +
+  '3️⃣ ⚠️ REPORT a scammer\n' +
+  '4️⃣ ℹ️ HOW it works\n' +
+  '5️⃣ 📞 SUPPORT\n\n' +
+  'Reply with 1, 2, 3, 4 or 5 — or tap a button.'
 
 const WELCOME_LIST_SECTIONS = [
   {
