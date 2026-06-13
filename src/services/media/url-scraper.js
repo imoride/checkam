@@ -1,0 +1,188 @@
+'use strict'
+
+const { execFile } = require('child_process')
+const { promisify } = require('util')
+const fs = require('fs')
+const path = require('path')
+const os = require('os')
+const logger = require('../../utils/logger')
+
+const execFileP = promisify(execFile)
+
+const SOCIAL_REGEX = /(?:instagram\.com|facebook\.com|fb\.watch|tiktok\.com|twitter\.com|x\.com)\//i
+
+function isSocialUrl(url) {
+  return SOCIAL_REGEX.test(url || '')
+}
+
+async function ytdlpAvailable() {
+  try {
+    await execFileP('yt-dlp', ['--version'], { timeout: 5000 })
+    return true
+  } catch { return false }
+}
+
+async function ffmpegAvailable() {
+  try {
+    await execFileP('ffmpeg', ['-version'], { timeout: 5000 })
+    return true
+  } catch { return false }
+}
+
+async function downloadWithYtdlp(url, tmpDir) {
+  const outTemplate = path.join(tmpDir, 'video.%(ext)s')
+  const thumbPath = path.join(tmpDir, 'thumb.jpg')
+
+  const args = [
+    url,
+    '-o', outTemplate,
+    '--write-thumbnail',
+    '--convert-thumbnails', 'jpg',
+    '--no-playlist',
+    '--max-filesize', '50M',
+    '--socket-timeout', '30',
+    '--retries', '2',
+    '-f', 'best[filesize<50M]/best',
+    '--no-check-certificates'
+  ]
+
+  try {
+    await execFileP('yt-dlp', args, { timeout: 90000, cwd: tmpDir })
+  } catch (err) {
+    logger.warn({ err: err.message, url }, 'yt-dlp download failed')
+    return null
+  }
+
+  const files = fs.readdirSync(tmpDir)
+  const videoFile = files.find((f) => /^video\.(mp4|webm|mkv|mov|avi)$/i.test(f))
+  const thumbFile = files.find((f) => /thumb.*\.jpg$/i.test(f)) || files.find((f) => /\.(jpg|png|webp)$/i.test(f) && f !== videoFile)
+
+  return {
+    videoPath: videoFile ? path.join(tmpDir, videoFile) : null,
+    thumbPath: thumbFile ? path.join(tmpDir, thumbFile) : null
+  }
+}
+
+async function extractFrames(videoPath, tmpDir, count = 4) {
+  const duration = await getVideoDuration(videoPath)
+  if (!duration || duration < 1) return []
+
+  const frames = []
+  const interval = duration / (count + 1)
+
+  for (let i = 1; i <= count; i++) {
+    const ts = Math.floor(interval * i)
+    const outPath = path.join(tmpDir, `frame_${i}.jpg`)
+    try {
+      await execFileP('ffmpeg', [
+        '-ss', String(ts),
+        '-i', videoPath,
+        '-vframes', '1',
+        '-q:v', '3',
+        '-y',
+        outPath
+      ], { timeout: 15000 })
+      if (fs.existsSync(outPath)) {
+        frames.push(fs.readFileSync(outPath))
+      }
+    } catch (err) {
+      logger.warn({ err: err.message, ts }, 'frame extraction failed')
+    }
+  }
+  return frames
+}
+
+async function extractAudio(videoPath, tmpDir) {
+  const outPath = path.join(tmpDir, 'audio.ogg')
+  try {
+    await execFileP('ffmpeg', [
+      '-i', videoPath,
+      '-vn', '-acodec', 'libopus', '-ar', '16000', '-ac', '1',
+      '-t', '60',
+      '-y', outPath
+    ], { timeout: 30000 })
+    if (fs.existsSync(outPath)) {
+      return {
+        buffer: fs.readFileSync(outPath),
+        duration: await getAudioDuration(outPath)
+      }
+    }
+  } catch (err) {
+    logger.warn({ err: err.message }, 'audio extraction failed')
+  }
+  return null
+}
+
+async function getVideoDuration(filePath) {
+  try {
+    const { stdout } = await execFileP('ffprobe', [
+      '-v', 'quiet', '-print_format', 'json', '-show_format', filePath
+    ], { timeout: 10000 })
+    const info = JSON.parse(stdout)
+    return parseFloat(info.format?.duration) || 0
+  } catch { return 0 }
+}
+
+async function getAudioDuration(filePath) {
+  return getVideoDuration(filePath)
+}
+
+async function scrapeOgImages(url) {
+  try {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 15000)
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; CheckAmBot/1.0)',
+        Accept: 'text/html'
+      },
+      signal: controller.signal,
+      redirect: 'follow'
+    })
+    clearTimeout(timeout)
+    if (!res.ok) return { images: [], text: '', handle: null, platform: null }
+
+    const html = await res.text()
+    const images = []
+    const ogImageMatches = html.matchAll(/property="og:image"\s+content="([^"]+)"/gi)
+    for (const m of ogImageMatches) {
+      try {
+        const imgRes = await fetch(m[1], { timeout: 10000 })
+        if (imgRes.ok) images.push(Buffer.from(await imgRes.arrayBuffer()))
+      } catch { /* skip */ }
+    }
+
+    const descMatch = html.match(/property="og:description"\s+content="([^"]+)"/i)
+    const titleMatch = html.match(/property="og:title"\s+content="([^"]+)"/i)
+    const text = [titleMatch?.[1], descMatch?.[1]].filter(Boolean).join('\n')
+
+    let handle = null
+    const handleMatch = url.match(/(?:instagram\.com|tiktok\.com\/@|x\.com|twitter\.com)\/([^/?#]+)/i)
+    if (handleMatch) handle = handleMatch[1]
+
+    let platform = null
+    if (/instagram/i.test(url)) platform = 'instagram'
+    else if (/facebook|fb\.watch/i.test(url)) platform = 'facebook'
+    else if (/tiktok/i.test(url)) platform = 'tiktok'
+    else if (/twitter|x\.com/i.test(url)) platform = 'x'
+
+    return { images, text, handle, platform }
+  } catch (err) {
+    logger.warn({ err: err.message, url }, 'og scrape failed')
+    return { images: [], text: '', handle: null, platform: null }
+  }
+}
+
+function makeTmpDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'checkam-'))
+}
+
+function cleanTmpDir(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true }) } catch { /* best effort */ }
+}
+
+module.exports = {
+  isSocialUrl, ytdlpAvailable, ffmpegAvailable,
+  downloadWithYtdlp, extractFrames, extractAudio,
+  scrapeOgImages, makeTmpDir, cleanTmpDir
+}

@@ -11,13 +11,11 @@ const posting = require('./posting-metadata')
 const account = require('./account-metadata')
 const network = require('./network-graph')
 
-// Run every extractor in parallel. Each returns { signal_type, value, confidence }.
-// Failures are captured as { signal_type, value: null, confidence: 0, error }.
 async function runAll(input = {}) {
   const tasks = [
     ['phone',                phone.extract({ text: input.text, images: input.images, videoFrames: input.videoFrames })],
     ['image_fingerprint',    image.compute(input.images || [])],
-    ['voice',                voice.compute({ audioUrl: input.audioUrl, durationSeconds: input.audioDuration, snr: input.audioSnr })],
+    ['voice',                voice.compute({ audioUrl: input.audioUrl, audioBytes: input.audioBytes, durationSeconds: input.audioDuration, snr: input.audioSnr })],
     ['audio_fingerprint',    audio.compute({ audioBytes: input.audioBytes, durationSeconds: input.audioDuration })],
     ['writing_style',        writing.analyze(input.text)],
     ['videographer_style',   videographer.analyze(input.video)],
@@ -34,7 +32,6 @@ async function runAll(input = {}) {
     else out[key] = { signal_type: key, value: null, confidence: 0, error: res.reason?.message }
   })
 
-  // Network graph depends on the phones we just extracted — run after.
   const phones = out.phone?.value || []
   out.network_graph = await network.extract({
     phones,

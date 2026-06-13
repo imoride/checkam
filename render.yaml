@@ -54,7 +54,10 @@ services:
     env: node
     plan: starter
     rootDir: .
-    buildCommand: npm install
+    buildCommand: |
+      apt-get update -qq && apt-get install -y -qq ffmpeg python3-pip > /dev/null 2>&1
+      pip3 install --break-system-packages yt-dlp > /dev/null 2>&1
+      npm install
     startCommand: npm run worker
     envVars:
       - fromService:
@@ -89,6 +92,44 @@ services:
           name: checkam-api
           type: web
           envVarKey: REPLICATE_API_TOKEN
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: REPLICATE_VOICE_MODEL
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: WHATSAPP_APP_SECRET
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: WHATSAPP_VERIFY_TOKEN
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: WHATSAPP_BUSINESS_ACCOUNT_ID
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: SUPABASE_ANON_KEY
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: JWT_SECRET
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: ADMIN_PASSWORD_SALT
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: ENCRYPTION_KEY
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: PHONE_HASH_SALT
+      - key: NODE_ENV
+        value: production
 
   - type: web
     name: checkam-admin

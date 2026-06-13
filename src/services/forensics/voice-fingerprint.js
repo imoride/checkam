@@ -3,10 +3,8 @@
 const voiceProvider = require('../ai/voice-provider')
 const logger = require('../../utils/logger')
 
-// Heuristics — real VAD lives in ffmpeg pipeline (Phase 3 media pipeline).
-// For now we trust the caller's pre-checks: { audio_url, duration_seconds, snr }.
-async function compute({ audioUrl, durationSeconds, snr } = {}) {
-  if (!audioUrl) {
+async function compute({ audioUrl, audioBytes, durationSeconds, snr } = {}) {
+  if (!audioUrl && !audioBytes) {
     return { signal_type: 'voice', value: null, confidence: 0, note: 'no audio provided' }
   }
   if (durationSeconds != null && durationSeconds < 2) {
@@ -14,7 +12,12 @@ async function compute({ audioUrl, durationSeconds, snr } = {}) {
   }
 
   try {
-    const embedding = await voiceProvider.embed(audioUrl)
+    let source = audioUrl
+    if (!source && audioBytes) {
+      source = `data:audio/ogg;base64,${Buffer.from(audioBytes).toString('base64')}`
+    }
+
+    const embedding = await voiceProvider.embed(source)
     if (!embedding) {
       return { signal_type: 'voice', value: null, confidence: 0, note: 'provider returned no embedding' }
     }

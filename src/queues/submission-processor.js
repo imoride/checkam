@@ -7,79 +7,125 @@ const forensics = require('../services/forensics')
 const scammerCheck = require('../services/matching/scammer-check')
 const { findMatches } = require('../services/matching/candidate-finder')
 const { generate } = require('../services/matching/verdict-generator')
+const { resolveMedia } = require('../services/media/pipeline')
 const wa = require('../services/messaging/whatsapp-send')
+
+const PROGRESS_TIMEOUT_MS = 60000
+const ERROR_TIMEOUT_MS = 120000
 
 async function processSubmission(job) {
   const { user_phone, message_type, content, message_id, url } = job.data
   const user_hash = hashPhone(user_phone)
+  const startedAt = Date.now()
 
-  // 1. Run all 10 forensic extractors in parallel.
-  const signals = await forensics.runAll({
-    text: content?.text,
-    images: content?.images,
-    videoFrames: content?.videoFrames,
-    audioUrl: content?.audioUrl,
-    audioBytes: content?.audioBytes,
-    audioDuration: content?.audioDuration,
-    audioSnr: content?.audioSnr,
-    video: content?.video,
-    url,
-    postedAt: content?.postedAt,
-    platformMeta: content?.platformMeta,
-    handle: content?.handle,
-    platform: content?.platform,
-    account: content?.account
-  })
+  let progressSent = false
+  let timedOut = false
 
-  // 2. CHECK SCAMMER DATABASE FIRST.
-  const scammer = await scammerCheck.checkVoice(signals.voice?.value)
+  const progressTimer = setTimeout(async () => {
+    progressSent = true
+    await wa.safeSend(wa.sendText, user_phone,
+      '⏳ Still working on your analysis. This listing has a lot of signals to check...')
+      .catch(() => {})
+  }, PROGRESS_TIMEOUT_MS)
 
-  // 3. Standard candidate matching (skipped if scammer hit — we still log it).
-  const candidates = scammer ? [] : await findMatches(signals)
+  const errorTimer = setTimeout(async () => {
+    timedOut = true
+    await wa.safeSend(wa.sendText, user_phone,
+      '⚠️ This analysis is taking longer than expected. Please try again in a minute, or send a different listing.\n\n' +
+      '━━━━━━━━━━━━━━━━━━\n🔙 Reply MENU to return')
+      .catch(() => {})
+  }, ERROR_TIMEOUT_MS)
 
-  // 4. Verdict.
-  const submission = { price: content?.price }
-  const verdict = await generate({
-    candidates,
-    submission,
-    scammer,
-    listingId: signals.posting_metadata?.value?.listing_id || null
-  })
+  try {
+    // 1. Resolve all media (download URLs, WA media, extract frames/audio).
+    const resolved = await resolveMedia(content || {})
 
-  // 5. Persist submission record.
-  const { data: row, error } = await supabase.from('submissions').insert({
-    user_phone_hash: user_hash,
-    message_type,
-    raw_content: content || {},
-    source_url: url || null,
-    source_platform: signals.posting_metadata?.value?.platform || null,
-    matched_agent_id: verdict.candidates?.[0]?.agent_id || null,
-    match_confidence: verdict.confidence || 0,
-    verdict_type: verdict.verdict_type,
-    candidates: verdict.candidates || [],
-    whatsapp_message_id: message_id
-  }).select('id').single()
+    if (timedOut) {
+      logger.warn({ message_id, elapsed: Date.now() - startedAt }, 'submission timed out during media resolve')
+      return { submission_id: null, verdict_type: 'TIMEOUT', confidence: 0 }
+    }
 
-  if (error) {
-    logger.error({ err: error.message }, 'failed to persist submission')
+    // 2. Run all 10 forensic extractors in parallel.
+    const signals = await forensics.runAll({
+      text: resolved.text,
+      images: resolved.images.map((buf) => (Buffer.isBuffer(buf) ? { buffer: buf } : buf)),
+      videoFrames: resolved.videoFrames.map((buf) => (Buffer.isBuffer(buf) ? { buffer: buf } : buf)),
+      audioUrl: null,
+      audioBytes: resolved.audioBytes,
+      audioDuration: resolved.audioDuration,
+      audioSnr: null,
+      video: resolved.video,
+      url,
+      postedAt: resolved.postedAt,
+      platformMeta: resolved.platformMeta,
+      handle: resolved.handle,
+      platform: resolved.platform,
+      account: resolved.account
+    })
+
+    if (timedOut) {
+      logger.warn({ message_id, elapsed: Date.now() - startedAt }, 'submission timed out during forensics')
+      return { submission_id: null, verdict_type: 'TIMEOUT', confidence: 0 }
+    }
+
+    // 3. CHECK SCAMMER DATABASE FIRST.
+    const scammer = await scammerCheck.checkVoice(signals.voice?.value)
+
+    // 4. Standard candidate matching.
+    const candidates = scammer ? [] : await findMatches(signals)
+
+    // 5. Verdict.
+    const submission = { price: content?.price }
+    const verdict = await generate({
+      candidates,
+      submission,
+      scammer,
+      listingId: signals.posting_metadata?.value?.listing_id || null
+    })
+
+    // 6. Persist submission record.
+    const { data: row, error } = await supabase.from('submissions').insert({
+      user_phone_hash: user_hash,
+      message_type,
+      raw_content: {
+        text: resolved.text,
+        url: url || null,
+        imageCount: resolved.images.length,
+        frameCount: resolved.videoFrames.length,
+        hasAudio: !!resolved.audioBytes,
+        handle: resolved.handle,
+        platform: resolved.platform
+      },
+      source_url: url || null,
+      source_platform: resolved.platform || signals.posting_metadata?.value?.platform || null,
+      matched_agent_id: verdict.agents?.[0]?.agent_id || null,
+      match_confidence: verdict.confidence || 0,
+      verdict_type: verdict.verdict_type,
+      candidates: verdict.agents || [],
+      whatsapp_message_id: message_id
+    }).select('id').single()
+
+    if (error) {
+      logger.error({ err: error.message }, 'failed to persist submission')
+    }
+    const submission_id = row?.id
+
+    // 7. Persist signals.
+    if (submission_id) await persistSignals(submission_id, signals).catch((err) =>
+      logger.error({ err: err.message, submission_id }, 'persist signals failed')
+    )
+
+    // 8. Send the FREE preview verdict.
+    await wa.safeSend(wa.sendText, user_phone, verdict.message)
+
+    const elapsed = Date.now() - startedAt
+    logger.info({ submission_id, verdict_type: verdict.verdict_type, elapsed }, 'submission processed')
+
+    return { submission_id, verdict_type: verdict.verdict_type, confidence: verdict.confidence }
+  } finally {
+    clearTimeout(progressTimer)
+    clearTimeout(errorTimer)
   }
-  const submission_id = row?.id
-
-  // 6. Persist signals (best-effort, parallel).
-  if (submission_id) await persistSignals(submission_id, signals).catch((err) =>
-    logger.error({ err: err.message, submission_id }, 'persist signals failed')
-  )
-
-  // 7. Send the FREE preview verdict (with masked details and REVEAL CTA).
-  //    Paystack link is generated only when the user explicitly replies REVEAL —
-  //    handled in router.js. This restructures the conversion funnel from
-  //    "pay-to-see-anything" to "see-the-value, then-pay-to-reveal".
-  await wa.safeSend(wa.sendText, user_phone, verdict.message)
-
-  // 8. Schedule the 24h follow-up only AFTER a successful reveal (see reveal-handler).
-  //    No premature follow-up here.
-
-  return { submission_id, verdict_type: verdict.verdict_type, confidence: verdict.confidence }
 }
 
 async function persistSignals(submission_id, signals) {
