@@ -18,7 +18,7 @@ async function runAll(input = {}) {
     ['voice',                voice.compute({ audioUrl: input.audioUrl, audioBytes: input.audioBytes, durationSeconds: input.audioDuration, snr: input.audioSnr })],
     ['audio_fingerprint',    audio.compute({ audioBytes: input.audioBytes, durationSeconds: input.audioDuration })],
     ['writing_style',        writing.analyze(input.text)],
-    ['videographer_style',   videographer.analyze(input.video)],
+    ['videographer_style',   videographer.analyze({ frames: input.videoFrames, metadata: input.video })],
     ['environmental_clues',  environmental.extract(input.images || [])],
     ['posting_metadata',     posting.extract({ url: input.url, postedAt: input.postedAt, platformMeta: input.platformMeta })],
     ['account_metadata',     account.extract({ handle: input.handle, platform: input.platform, account: input.account })]

@@ -12,7 +12,7 @@ async function plugin(fastify) {
     const [{ count }, { data: rows, error }] = await Promise.all([
       supabase.from('scammer_voice_embeddings').select('*', { count: 'exact', head: true }),
       supabase.from('scammer_voice_embeddings')
-        .select('id, total_reports, total_losses, first_reported_at, created_at')
+        .select('id, total_reports, total_losses_naira, created_at')
         .order('created_at', { ascending: false })
         .range(offset, offset + limit - 1)
     ])
@@ -23,7 +23,7 @@ async function plugin(fastify) {
     if (ids.length) {
       const { data } = await supabase
         .from('scam_incidents')
-        .select('scammer_voice_id, reported_phone, area, amount_lost')
+        .select('scammer_voice_id, scammer_phone, area, amount_lost_naira')
         .in('scammer_voice_id', ids)
       incidents = data || []
     }
@@ -31,7 +31,12 @@ async function plugin(fastify) {
     const incidentMap = {}
     for (const inc of incidents) {
       if (!incidentMap[inc.scammer_voice_id]) incidentMap[inc.scammer_voice_id] = []
-      incidentMap[inc.scammer_voice_id].push(inc)
+      incidentMap[inc.scammer_voice_id].push({
+        scammer_voice_id: inc.scammer_voice_id,
+        reported_phone: inc.scammer_phone,
+        area: inc.area,
+        amount_lost: inc.amount_lost_naira
+      })
     }
 
     return {

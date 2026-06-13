@@ -2,28 +2,143 @@
 @tailwind components;
 @tailwind utilities;
 
-:root { color-scheme: dark; }
+:root {
+  /* Dark theme (default) */
+  --ink-950: 8 12 22;
+  --ink-900: 11 15 26;
+  --ink-800: 19 24 38;
+  --ink-700: 26 32 50;
+  --ink-600: 31 39 55;
+  --surface: 19 24 38;
+  --surface-soft: 24 31 48;
+  --surface-hover: 29 36 54;
+  --edge: 31 39 55;
+  --edge-soft: 38 47 67;
+  --ghost: 138 147 166;
+  --ghost-soft: 94 102 120;
+  --bone: 230 237 246;
+  --bone-soft: 196 203 217;
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --ink-950: 248 250 252;
+  --ink-900: 241 245 249;
+  --ink-800: 226 232 240;
+  --ink-700: 203 213 225;
+  --ink-600: 148 163 184;
+  --surface: 255 255 255;
+  --surface-soft: 248 250 252;
+  --surface-hover: 241 245 249;
+  --edge: 226 232 240;
+  --edge-soft: 203 213 225;
+  --ghost: 100 116 139;
+  --ghost-soft: 148 163 184;
+  --bone: 15 23 42;
+  --bone-soft: 51 65 85;
+  color-scheme: light;
+}
 
 body {
+  background: rgb(var(--ink-900));
+  min-height: 100vh;
+  transition: background-color .3s ease, color .3s ease;
+}
+
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+}
+
+:root body::before {
   background:
     radial-gradient(80% 50% at 50% 0%, rgba(96,165,250,0.08), transparent 60%),
     radial-gradient(50% 40% at 90% 10%, rgba(167,139,250,0.06), transparent 60%),
-    radial-gradient(40% 30% at 10% 80%, rgba(52,211,153,0.04), transparent 60%),
-    #0b0f1a;
-  min-height: 100vh;
+    radial-gradient(40% 30% at 10% 80%, rgba(52,211,153,0.04), transparent 60%);
+}
+
+[data-theme="light"] body::before {
+  background:
+    radial-gradient(80% 50% at 50% 0%, rgba(96,165,250,0.05), transparent 60%),
+    radial-gradient(50% 40% at 90% 10%, rgba(167,139,250,0.04), transparent 60%);
 }
 
 .bg-grid {
   background-image:
-    linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255,255,255,0.03) 1px, transparent 1px);
+    linear-gradient(rgba(var(--bone), 0.03) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(var(--bone), 0.03) 1px, transparent 1px);
   background-size: 24px 24px;
 }
 
+/* Scrollbar */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #1f2737; border-radius: 6px; }
-::-webkit-scrollbar-thumb:hover { background: #2a334a; }
+::-webkit-scrollbar-thumb { background: rgb(var(--ink-600)); border-radius: 6px; }
+::-webkit-scrollbar-thumb:hover { background: rgb(var(--edge-soft)); }
+
+/* Smooth scroll */
+html { scroll-behavior: smooth; }
+
+/* Page transition */
+.page-enter {
+  animation: page-fade-in .25s ease-out both;
+}
+
+@keyframes page-fade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Skeleton shimmer */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: rgb(var(--ink-700));
+  border-radius: 8px;
+}
+.skeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(var(--bone), 0.04), transparent);
+  animation: shimmer 1.5s ease-in-out infinite;
+}
+
+[data-theme="light"] .skeleton {
+  background: rgb(var(--ink-800));
+}
+[data-theme="light"] .skeleton::after {
+  background: linear-gradient(90deg, transparent, rgba(255,255,255,0.6), transparent);
+}
+
+/* Toast container */
+.toast-container {
+  position: fixed;
+  bottom: 24px;
+  right: 24px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 8px;
+  pointer-events: none;
+}
+.toast-container > * {
+  pointer-events: auto;
+}
+
+/* Noise texture overlay */
+.noise-overlay::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  opacity: 0.015;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)'/%3E%3C/svg%3E");
+  z-index: 0;
+}
 
 @layer utilities {
   .text-gradient-blue {
