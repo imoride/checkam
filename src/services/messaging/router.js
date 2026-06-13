@@ -31,13 +31,7 @@ async function sendWelcome(to) {
 }
 
 async function sendIntro(to, body) {
-  // Body already includes nav footer. We try buttons; if WhatsApp rejects the
-  // interactive payload for any reason, the plain-text body still reaches them.
-  return wa.sendInteractiveOrFallback({
-    to,
-    interactive: () => wa.sendButtons(to, body, menus.NAV_BUTTONS),
-    fallbackText: body
-  })
+  return wa.safeSend(wa.sendText, to, body)
 }
 
 async function startDetect(to) {

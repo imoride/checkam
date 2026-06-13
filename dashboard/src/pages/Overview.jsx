@@ -29,7 +29,7 @@ export default function Overview() {
       } catch (e) { if (!cancelled) setErr(e.message) }
     }
     load()
-    const t = setInterval(load, 15000) // live tick every 15s
+    const t = setInterval(load, 15000)
     return () => { cancelled = true; clearInterval(t) }
   }, [])
 
@@ -41,7 +41,7 @@ export default function Overview() {
 
   return (
     <Layout title="Overview" subtitle="Real-time pulse of the CheckAm forensic network.">
-      {err && <div className="mb-4 text-sm text-accent-red">⚠ {err}</div>}
+      {err && <div className="mb-4 text-sm text-accent-red bg-accent-red/5 border border-accent-red/20 rounded-lg px-4 py-2">⚠ {err}</div>}
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
         <StatCard label="Agents tracked" value={fmt(stats?.counters.agents)} tone="blue"   icon="👤" />
@@ -60,7 +60,7 @@ export default function Overview() {
         </Card>
 
         <Card title="Revenue (30d)" subtitle="Confirmed reveals via Paystack">
-          <div className="text-4xl font-semibold tabular-nums">
+          <div className="text-4xl font-semibold tabular-nums bg-gradient-to-r from-accent-green to-accent-cyan bg-clip-text text-transparent">
             ₦{Math.round((stats?.revenue_kobo_30d || 0) / 100).toLocaleString('en-NG')}
           </div>
           <div className="mt-4 grid grid-cols-3 gap-3 text-xs">
@@ -71,7 +71,7 @@ export default function Overview() {
         </Card>
 
         <Card title="System status" subtitle="All services on this region">
-          <ul className="space-y-2 text-sm">
+          <ul className="space-y-2.5 text-sm">
             <StatusRow label="WhatsApp webhook" tone="green" detail="200ms p50" />
             <StatusRow label="Supabase" tone="green" detail="eu-west-1" />
             <StatusRow label="Redis / BullMQ" tone="green" detail="connected" />
@@ -98,12 +98,12 @@ export default function Overview() {
                 <tr><td colSpan="5" className="px-5 py-8 text-center text-ghost">No submissions yet.</td></tr>
               )}
               {recent.map((r) => (
-                <tr key={r.id} className="border-t border-edge-soft hover:bg-surface-hover transition">
-                  <td className="px-5 py-2 tabular-nums text-ghost">{timeAgo(r.created_at)}</td>
-                  <td className="px-5 py-2"><Pill tone={verdictTone(r.verdict_type)}>{r.verdict_type || '—'}</Pill></td>
-                  <td className="px-5 py-2 tabular-nums">{r.match_confidence ?? '—'}</td>
-                  <td className="px-5 py-2">{r.source_platform || '—'}</td>
-                  <td className="px-5 py-2">{r.paid_unlock ? <Pill tone="green">PAID</Pill> : <Pill>free</Pill>}</td>
+                <tr key={r.id} className="border-t border-edge-soft hover:bg-accent-blue/[0.03] transition-colors duration-200">
+                  <td className="px-5 py-2.5 tabular-nums text-ghost">{timeAgo(r.created_at)}</td>
+                  <td className="px-5 py-2.5"><Pill tone={verdictTone(r.verdict_type)}>{r.verdict_type || '—'}</Pill></td>
+                  <td className="px-5 py-2.5 tabular-nums">{r.match_confidence ?? '—'}</td>
+                  <td className="px-5 py-2.5">{r.source_platform || '—'}</td>
+                  <td className="px-5 py-2.5">{r.paid_unlock ? <Pill tone="green">PAID</Pill> : <Pill>free</Pill>}</td>
                 </tr>
               ))}
             </tbody>
@@ -115,19 +115,23 @@ export default function Overview() {
 }
 
 function StatusRow({ label, tone, detail }) {
-  const dot = { green: 'bg-accent-green', yellow: 'bg-accent-yellow', red: 'bg-accent-red' }[tone]
+  const dotColor = { green: 'bg-accent-green', yellow: 'bg-accent-yellow', red: 'bg-accent-red' }[tone]
+  const glowColor = { green: 'shadow-[0_0_6px_rgba(52,211,153,0.5)]', yellow: 'shadow-[0_0_6px_rgba(251,191,36,0.5)]', red: 'shadow-[0_0_6px_rgba(248,113,113,0.5)]' }[tone]
   return (
-    <li className="flex items-center justify-between">
-      <span className="flex items-center gap-2"><span className={`w-2 h-2 rounded-full ${dot}`} /> {label}</span>
-      <span className="text-xs text-ghost">{detail}</span>
+    <li className="flex items-center justify-between py-0.5">
+      <span className="flex items-center gap-2.5">
+        <span className={`w-2 h-2 rounded-full ${dotColor} ${glowColor}`} />
+        <span className="text-bone-soft">{label}</span>
+      </span>
+      <span className="text-xs text-ghost font-mono">{detail}</span>
     </li>
   )
 }
 function Mini({ label, value }) {
   return (
-    <div className="bg-ink-700/50 rounded-md p-2 border border-edge-soft">
+    <div className="bg-ink-700/40 rounded-lg p-2.5 border border-edge-soft hover:border-accent-blue/20 transition-colors duration-200">
       <div className="text-[10px] uppercase tracking-widest text-ghost-soft">{label}</div>
-      <div className="text-sm font-medium tabular-nums">{value}</div>
+      <div className="text-sm font-medium tabular-nums mt-0.5">{value}</div>
     </div>
   )
 }

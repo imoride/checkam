@@ -6,13 +6,13 @@
 
 body {
   background:
-    radial-gradient(80% 50% at 50% 0%, rgba(96,165,250,0.06), transparent 60%),
-    radial-gradient(40% 30% at 90% 10%, rgba(167,139,250,0.05), transparent 60%),
+    radial-gradient(80% 50% at 50% 0%, rgba(96,165,250,0.08), transparent 60%),
+    radial-gradient(50% 40% at 90% 10%, rgba(167,139,250,0.06), transparent 60%),
+    radial-gradient(40% 30% at 10% 80%, rgba(52,211,153,0.04), transparent 60%),
     #0b0f1a;
   min-height: 100vh;
 }
 
-/* Subtle grid background on cards */
 .bg-grid {
   background-image:
     linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
@@ -20,8 +20,15 @@ body {
   background-size: 24px 24px;
 }
 
-/* Cleaner scrollbars on dark UI */
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: #1f2737; border-radius: 6px; }
 ::-webkit-scrollbar-thumb:hover { background: #2a334a; }
+
+@layer utilities {
+  .text-gradient-blue {
+    background: linear-gradient(135deg, #60a5fa, #a78bfa);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+}

@@ -7,6 +7,7 @@ async function plugin(fastify) {
   await fastify.register(require('./agents'))
   await fastify.register(require('./seeding'))
   await fastify.register(require('./health'))
+  await fastify.register(require('./scammers'))
 }
 
 module.exports = plugin
