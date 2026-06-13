@@ -77,11 +77,15 @@ async function revealFindSearch({ search_id, reference, user_phone }) {
     target: search_id,
     metadata: { reference }
   })
-  await wa.safeSend(
-    wa.sendText,
-    user_phone,
-    '🔓 Area reveal successful. Send the word AGENTS to get the full list.'
-  )
+  try {
+    const { buildUnlockedList } = require('../find/find-search')
+    const message = await buildUnlockedList(search_id)
+    await wa.safeSend(wa.sendText, user_phone, message)
+  } catch (err) {
+    logger.error({ err: err.message, search_id }, 'find unlock list build failed')
+    await wa.safeSend(wa.sendText, user_phone,
+      '🔓 Payment received but agent list build failed. Reply AGENTS to retry.')
+  }
 }
 
 module.exports = {

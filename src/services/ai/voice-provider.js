@@ -13,10 +13,17 @@ function dimMismatch(vec) {
   return !Array.isArray(vec) || vec.length !== TARGET_DIM
 }
 
+let unconfiguredWarned = false
+
 async function replicateProvider(audioUrl) {
   if (!env.REPLICATE_API_TOKEN || !env.REPLICATE_VOICE_MODEL) {
-    // TODO(blocked-on-credentials): real call once REPLICATE_API_TOKEN is set.
-    logger.warn('replicate voice provider not configured — returning null embedding')
+    if (!unconfiguredWarned) {
+      logger.error({
+        REPLICATE_API_TOKEN: !!env.REPLICATE_API_TOKEN,
+        REPLICATE_VOICE_MODEL: !!env.REPLICATE_VOICE_MODEL
+      }, 'CRITICAL: voice provider not configured — scammer voice DB is DISABLED. Set REPLICATE_API_TOKEN + REPLICATE_VOICE_MODEL to enable.')
+      unconfiguredWarned = true
+    }
     return null
   }
   // Replicate "predictions" sync wait (≤60s). Returns embedding as JSON array.

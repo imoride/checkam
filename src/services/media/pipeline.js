@@ -98,6 +98,12 @@ async function resolveFromUrl(url, out) {
   else if (/facebook|fb\.watch/i.test(url)) out.platform = out.platform || 'facebook'
   else if (/tiktok/i.test(url)) out.platform = out.platform || 'tiktok'
   else if (/twitter|x\.com/i.test(url)) out.platform = out.platform || 'x'
+
+  if (out.handle && out.platform) {
+    out.account = await scraper.scrapeAccountMetadata({
+      url, handle: out.handle, platform: out.platform
+    })
+  }
 }
 
 async function resolveWaImages(images, out) {

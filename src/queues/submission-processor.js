@@ -5,6 +5,7 @@ const logger = require('../utils/logger')
 const { hashPhone } = require('../utils/crypto')
 const forensics = require('../services/forensics')
 const scammerCheck = require('../services/matching/scammer-check')
+const rentalStatusCheck = require('../services/matching/rental-status-check')
 const { findMatches } = require('../services/matching/candidate-finder')
 const { generate } = require('../services/matching/verdict-generator')
 const { resolveMedia } = require('../services/media/pipeline')
@@ -71,10 +72,16 @@ async function processSubmission(job) {
     // 3. CHECK SCAMMER DATABASE FIRST.
     const scammer = await scammerCheck.checkVoice(signals.voice?.value)
 
-    // 4. Standard candidate matching.
+    // 4. CHECK RENTAL STATUS (returns a warning string to prepend, or null).
+    const statusWarning = scammer ? null : await rentalStatusCheck.check({
+      url,
+      imageFingerprints: signals.image_fingerprint?.value || []
+    })
+
+    // 5. Standard candidate matching.
     const candidates = scammer ? [] : await findMatches(signals)
 
-    // 5. Verdict.
+    // 6. Verdict.
     const submission = { price: content?.price }
     const verdict = await generate({
       candidates,
@@ -82,6 +89,7 @@ async function processSubmission(job) {
       scammer,
       listingId: signals.posting_metadata?.value?.listing_id || null
     })
+    if (statusWarning) verdict.message = statusWarning + verdict.message
 
     // 6. Persist submission record.
     const { data: row, error } = await supabase.from('submissions').insert({

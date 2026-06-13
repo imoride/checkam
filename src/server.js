@@ -73,10 +73,26 @@ async function start() {
   try {
     await app.listen({ port: env.PORT, host: '0.0.0.0' })
     logger.info({ port: env.PORT, env: env.NODE_ENV }, 'checkam listening')
+    logStartupHealth()
   } catch (err) {
     logger.error({ err: err.message }, 'failed to start')
     process.exit(1)
   }
+}
+
+function logStartupHealth() {
+  const warnings = []
+  if (!env.REPLICATE_API_TOKEN || !env.REPLICATE_VOICE_MODEL) {
+    warnings.push('Voice provider not configured (REPLICATE_API_TOKEN / REPLICATE_VOICE_MODEL) — scammer voice DB is DISABLED.')
+  }
+  if (!env.RESEND_API_KEY) {
+    warnings.push('RESEND_API_KEY not set — admin password reset emails will fail.')
+  }
+  if (env.NODE_ENV === 'production' && env.BASE_URL.startsWith('http://localhost')) {
+    warnings.push('BASE_URL still points to localhost in production — Paystack callbacks will break.')
+  }
+  for (const w of warnings) logger.warn({ healthcheck: true }, w)
+  if (!warnings.length) logger.info('startup health: all critical envs present')
 }
 
 if (require.main === module) start()

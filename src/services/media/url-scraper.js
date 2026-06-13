@@ -173,6 +173,103 @@ async function scrapeOgImages(url) {
   }
 }
 
+// Scrape lightweight account metadata from a social-media profile page.
+// Best-effort: many platforms gate this behind auth, so we extract whatever the
+// public HTML / OG tags expose (bio, follower count, post count, profile pic).
+async function scrapeAccountMetadata({ url, handle, platform }) {
+  if (!handle || !platform) return null
+
+  const profileUrl = buildProfileUrl(handle, platform)
+  if (!profileUrl) return null
+
+  try {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), 15000)
+    const res = await fetch(profileUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; CheckAmBot/1.0)',
+        Accept: 'text/html'
+      },
+      signal: controller.signal,
+      redirect: 'follow'
+    })
+    clearTimeout(timeout)
+    if (!res.ok) return null
+
+    const html = await res.text()
+    return parseAccountHtml(html, platform)
+  } catch (err) {
+    logger.warn({ err: err.message, handle, platform }, 'account metadata scrape failed')
+    return null
+  }
+}
+
+function buildProfileUrl(handle, platform) {
+  const h = handle.replace(/^@/, '')
+  switch (platform) {
+    case 'instagram': return `https://www.instagram.com/${h}/`
+    case 'tiktok':    return `https://www.tiktok.com/@${h}`
+    case 'x':
+    case 'twitter':   return `https://x.com/${h}`
+    case 'facebook':  return `https://www.facebook.com/${h}`
+    default: return null
+  }
+}
+
+function parseAccountHtml(html, platform) {
+  const result = {
+    accountAgeDays: null,
+    followerCount: null,
+    postCount: null,
+    hasProfilePic: null,
+    bio: null
+  }
+
+  // OG tags + JSON-LD work across most platforms.
+  const ogDesc = html.match(/property="og:description"\s+content="([^"]+)"/i)?.[1]
+  const ogImage = html.match(/property="og:image"\s+content="([^"]+)"/i)?.[1]
+  if (ogImage) result.hasProfilePic = !/anonymous|default|placeholder/i.test(ogImage)
+  if (ogDesc) result.bio = ogDesc.slice(0, 280)
+
+  // Instagram: "1,234 Followers, 567 Following, 89 Posts"
+  if (platform === 'instagram' && ogDesc) {
+    result.followerCount = parseCount(ogDesc.match(/([\d.,KM]+)\s+Followers/i)?.[1])
+    result.postCount = parseCount(ogDesc.match(/([\d.,KM]+)\s+Posts?/i)?.[1])
+  }
+
+  // TikTok: "Username (@handle) on TikTok | 1.2M Likes. 12.3K Followers."
+  if (platform === 'tiktok' && ogDesc) {
+    result.followerCount = parseCount(ogDesc.match(/([\d.,KM]+)\s+Followers/i)?.[1])
+  }
+
+  // X / Twitter: JSON-LD `interactionStatistic` or visible counts.
+  if (platform === 'x' || platform === 'twitter') {
+    const jsonLd = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/i)?.[1]
+    if (jsonLd) {
+      try {
+        const parsed = JSON.parse(jsonLd)
+        const stats = parsed?.author?.interactionStatistic
+        if (Array.isArray(stats)) {
+          for (const s of stats) {
+            if (s.interactionType?.includes('Follow')) result.followerCount = Number(s.userInteractionCount) || result.followerCount
+          }
+        }
+      } catch { /* ignore */ }
+    }
+  }
+
+  return result
+}
+
+function parseCount(str) {
+  if (!str) return null
+  const s = str.replace(/,/g, '').toUpperCase()
+  if (s.endsWith('K')) return Math.round(parseFloat(s) * 1000)
+  if (s.endsWith('M')) return Math.round(parseFloat(s) * 1000000)
+  const n = Number(s)
+  return Number.isFinite(n) ? n : null
+}
+
 function makeTmpDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'checkam-'))
 }
@@ -184,5 +281,5 @@ function cleanTmpDir(dir) {
 module.exports = {
   isSocialUrl, ytdlpAvailable, ffmpegAvailable,
   downloadWithYtdlp, extractFrames, extractAudio,
-  scrapeOgImages, makeTmpDir, cleanTmpDir
+  scrapeOgImages, scrapeAccountMetadata, makeTmpDir, cleanTmpDir
 }

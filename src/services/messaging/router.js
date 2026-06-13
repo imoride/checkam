@@ -7,6 +7,8 @@ const menus = require('./menu-builder')
 const nav = require('./navigation')
 const supabase = require('../../config/supabase')
 const env = require('../../config/env')
+const find = require('../find/find-search')
+const { initializeFindUnlock } = require('../payment/paystack-init')
 
 const FLOWS = {
   DETECT: 'detect',
@@ -180,6 +182,9 @@ async function dispatch({ wa_id, message }) {
     if (kw === 'cancel') return handleCancelKeyword(wa_id)
     if (kw === 'reveal') return handleRevealKeyword(wa_id)
     if (kw === 'report') return startReport(wa_id)
+    const body = message.text?.body?.trim().toLowerCase() || ''
+    if (body === 'unlock' || body === 'pay') return handleFindUnlock(wa_id)
+    if (body === 'agents') return handleFindAgentsKeyword(wa_id)
   }
 
   const state = await session.get(wa_id)
@@ -286,24 +291,119 @@ async function enqueueReportSubmission({ wa_id, message }) {
 }
 
 async function handleFindStep({ wa_id, message, state }) {
-  if (state.step === 'awaiting_area' && message.type === 'text') {
-    await session.patch(wa_id, { area: message.text.body, step: 'awaiting_property_type' })
-    await wa.safeSend(
-      wa.sendText,
-      wa_id,
-      `Got it — searching trusted agents in ${message.text.body}.\n\n` +
-        'What kind of property?\n' +
-        '1️⃣ Self-contain\n2️⃣ 1-bedroom\n3️⃣ 2-bedroom\n4️⃣ 3-bedroom\n5️⃣ Anything\n\n' +
-        '━━━━━━━━━━━━━━━━━━\n🔙 Reply MENU to return\n❌ Reply CANCEL to stop'
-    )
-    return
+  if (message.type !== 'text') {
+    return wa.safeSend(wa.sendText, wa_id,
+      'Please reply with text. Send the area, or 1-5 for the menu options.\n\n🔙 Reply MENU to return')
   }
-  await wa.safeSend(
-    wa.sendText,
-    wa_id,
-    '🛠️ Find flow wiring up — full agent search ships in Phase 3.\n\n' +
-      '━━━━━━━━━━━━━━━━━━\n🔙 Reply MENU to return'
-  )
+  const body = message.text?.body || ''
+
+  if (state.step === 'awaiting_area') {
+    const { city, area } = find.parseCityArea(body)
+    if (!area) {
+      return wa.safeSend(wa.sendText, wa_id,
+        "I couldn't read that area. Send like: 'Owerri, MCC' or 'Aba, Ogbor Hill'.\n\n🔙 Reply MENU to return")
+    }
+    await session.patch(wa_id, { city, area, step: 'awaiting_property_type' })
+    return wa.safeSend(wa.sendText, wa_id,
+      `Got it — searching trusted agents in ${[city, area].filter(Boolean).join(', ')}.\n\n` +
+      'What kind of property?\n' +
+      '1️⃣ Self-contain\n2️⃣ 1-bedroom\n3️⃣ 2-bedroom\n4️⃣ 3-bedroom\n5️⃣ Anything\n\n' +
+      '━━━━━━━━━━━━━━━━━━\n🔙 Reply MENU to return\n❌ Reply CANCEL to stop')
+  }
+
+  if (state.step === 'awaiting_property_type') {
+    const propertyType = find.parsePropertyType(body)
+    if (!propertyType) {
+      return wa.safeSend(wa.sendText, wa_id,
+        "I didn't get that. Reply with 1, 2, 3, 4, or 5.\n\n🔙 Reply MENU to return")
+    }
+    await session.patch(wa_id, { propertyType, step: 'awaiting_budget' })
+    return wa.safeSend(wa.sendText, wa_id,
+      `Budget range?\n` +
+      '1️⃣ Below ₦300,000\n2️⃣ ₦300,000 – ₦500,000\n3️⃣ ₦500,000 – ₦800,000\n' +
+      '4️⃣ Above ₦800,000\n5️⃣ Open to any\n\n' +
+      '━━━━━━━━━━━━━━━━━━\n🔙 Reply MENU to return\n❌ Reply CANCEL to stop')
+  }
+
+  if (state.step === 'awaiting_budget') {
+    const budget = find.parseBudget(body)
+    if (!budget) {
+      return wa.safeSend(wa.sendText, wa_id,
+        "I didn't get that. Reply with 1, 2, 3, 4, or 5.\n\n🔙 Reply MENU to return")
+    }
+    await session.patch(wa_id, { budget, step: 'awaiting_unlock' })
+    await wa.safeSend(wa.sendText, wa_id, '🔎 Searching the agent registry...')
+    return runFindSearch({ wa_id, state: { ...state, budget } })
+  }
+
+  // Fallback — already showed preview, prompt user.
+  return wa.safeSend(wa.sendText, wa_id,
+    'Reply UNLOCK to pay ₦500 and reveal the agents, or MENU to return.')
+}
+
+async function runFindSearch({ wa_id, state }) {
+  try {
+    const { city, area, propertyType, budget } = state
+    const agents = await find.searchAgents({ city, area, propertyType, budget })
+    const search_id = await find.recordSearch({
+      user_phone: wa_id, city, area, propertyType, budget,
+      resultsCount: agents.length
+    })
+    await session.patch(wa_id, { search_id })
+    const preview = find.renderPreview({ city, area, propertyType, budget, agents })
+    await wa.safeSend(wa.sendText, wa_id, preview)
+  } catch (err) {
+    logger.error({ err: err.message }, 'find search failed')
+    await wa.safeSend(wa.sendText, wa_id,
+      '⚠️ Search failed. Please try again in a minute.\n\n🔙 Reply MENU to return')
+  }
+}
+
+async function handleFindUnlock(wa_id) {
+  const state = await session.get(wa_id)
+  if (!state?.search_id) {
+    return wa.safeSend(wa.sendText, wa_id,
+      'You have no pending area search. Send FIND first to discover agents, then UNLOCK to reveal contacts.\n\n🔙 Reply MENU to return')
+  }
+  try {
+    const { payment_url } = await initializeFindUnlock({
+      search_id: state.search_id, user_phone: wa_id
+    })
+    const naira = `₦${Math.round(env.FIND_AREA_UNLOCK_PRICE_KOBO / 100).toLocaleString('en-NG')}`
+    const body =
+      '💳 PAYMENT — AREA UNLOCK\n\n' +
+      `To reveal all agent contacts in your search, pay ${naira} via this secure link:\n\n` +
+      `${payment_url}\n\n` +
+      "After payment I'll send the full agent list immediately.\n\n" +
+      '⚠️ Only use the link above. CheckAm never asks for payment in any other way.\n\n' +
+      '━━━━━━━━━━━━━━━━━━\n🔙 Reply MENU to cancel'
+    await wa.safeSend(wa.sendText, wa_id, body, { preview_url: true })
+  } catch (err) {
+    logger.error({ err: err.message }, 'find paystack init failed')
+    await wa.safeSend(wa.sendText, wa_id,
+      '⚠️ Could not generate the payment link. Please try again in a minute, or reply SUPPORT.')
+  }
+}
+
+// AGENTS keyword: after paid unlock, fetch the latest unlocked area search.
+async function handleFindAgentsKeyword(wa_id) {
+  const { hashPhone } = require('../../utils/crypto')
+  const { data: rows, error } = await supabase
+    .from('area_searches')
+    .select('id')
+    .eq('user_phone_hash', hashPhone(wa_id))
+    .eq('paid_unlock', true)
+    .order('created_at', { ascending: false })
+    .limit(1)
+  if (error) logger.error({ err: error.message }, 'find AGENTS lookup failed')
+
+  const search = rows?.[0]
+  if (!search) {
+    return wa.safeSend(wa.sendText, wa_id,
+      'I have no unlocked area searches for you yet. Send FIND first, choose your area, then pay to unlock.\n\n🔙 Reply MENU to return')
+  }
+  const list = await find.buildUnlockedList(search.id)
+  return wa.safeSend(wa.sendText, wa_id, list)
 }
 
 async function extractContent(message) {
