@@ -76,8 +76,8 @@ async function processWebhookBody(body) {
       for (const message of messages) {
         const wa_id = message.from
         try {
-          // Mark read so the user sees the double tick.
-          await wa.safeSend(wa.markRead, wa_id, message.id)
+          wa.markRead(message.id).catch((err) =>
+            logger.debug({ err: err.message, message_id: message.id }, 'markRead failed'))
           await router.dispatch({ wa_id, message })
         } catch (err) {
           logger.error({ err: err.message, wa_id }, 'router dispatch failed')

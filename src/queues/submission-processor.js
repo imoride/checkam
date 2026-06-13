@@ -48,8 +48,8 @@ async function processSubmission(job) {
     // 2. Run all 10 forensic extractors in parallel.
     const signals = await forensics.runAll({
       text: resolved.text,
-      images: resolved.images.map((buf) => (Buffer.isBuffer(buf) ? { buffer: buf } : buf)),
-      videoFrames: resolved.videoFrames.map((buf) => (Buffer.isBuffer(buf) ? { buffer: buf } : buf)),
+      images: resolved.images,
+      videoFrames: resolved.videoFrames,
       audioUrl: null,
       audioBytes: resolved.audioBytes,
       audioDuration: resolved.audioDuration,

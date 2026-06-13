@@ -194,19 +194,23 @@ async function dispatch({ wa_id, message }) {
 
   // 3. Text routing.
   if (message.type === 'text') {
-    const shortcut = matchMenuShortcut(message.text?.body)
-    if (shortcut === 'menu' || (!state && !shortcut)) return sendWelcome(wa_id)
-    if (shortcut === 'detect') return startDetect(wa_id)
-    if (shortcut === 'find')   return startFind(wa_id)
-    if (shortcut === 'report') return startReport(wa_id)
-    if (shortcut === 'how')    return wa.safeSend(wa.sendText, wa_id, menus.HOW_IT_WORKS)
-    if (shortcut === 'support')return wa.safeSend(wa.sendText, wa_id, menus.SUPPORT)
-  }
+    const body = message.text?.body || ''
+    const shortcut = matchMenuShortcut(body)
+    if (shortcut === 'menu')    return sendWelcome(wa_id)
+    if (shortcut === 'detect')  return startDetect(wa_id)
+    if (shortcut === 'find')    return startFind(wa_id)
+    if (shortcut === 'report')  return startReport(wa_id)
+    if (shortcut === 'how')     return wa.safeSend(wa.sendText, wa_id, menus.HOW_IT_WORKS)
+    if (shortcut === 'support') return wa.safeSend(wa.sendText, wa_id, menus.SUPPORT)
 
-  // 4. Stray URL in text → treat as Detect submission.
-  if (message.type === 'text' && URL_REGEX.test(message.text?.body || '')) {
-    if (!state || state.flow !== FLOWS.DETECT) await startDetect(wa_id)
-    return enqueueDetectSubmission({ wa_id, message })
+    // 4. URL in text → auto-detect (works even without tapping "Check a listing" first).
+    if (URL_REGEX.test(body)) {
+      if (!state || state.flow !== FLOWS.DETECT) await startDetect(wa_id)
+      return enqueueDetectSubmission({ wa_id, message })
+    }
+
+    // No recognized command and no active flow → show welcome.
+    if (!state) return sendWelcome(wa_id)
   }
 
   // 5. Stray media with no active flow → ask which flow.
@@ -232,14 +236,26 @@ async function dispatch({ wa_id, message }) {
 
 async function enqueueDetectSubmission({ wa_id, message }) {
   await wa.safeSend(wa.sendText, wa_id, '🔬 Analysing... give me 30 seconds.')
-  const queues = require('../../queues')
   const content = await extractContent(message)
-  await queues.enqueueSubmission({
+  const payload = {
     user_phone: wa_id,
     message_type: message.type,
     message_id: message.id,
     url: content.url || null,
     content
+  }
+
+  // Process inline — bypasses BullMQ worker to guarantee a verdict is sent.
+  // The webhook already acked before reaching here, so this is non-blocking.
+  processSubmissionInline(payload)
+}
+
+function processSubmissionInline(payload) {
+  const { processSubmission } = require('../../queues/submission-processor')
+  processSubmission({ data: payload }).catch((err) => {
+    logger.error({ err: err.message, user_phone: payload.user_phone }, 'inline submission processing failed')
+    wa.safeSend(wa.sendText, payload.user_phone,
+      '⚠️ Analysis failed. Please try again in a minute.\n\n🔙 Reply MENU to return').catch(() => {})
   })
 }
 
@@ -250,15 +266,23 @@ async function enqueueReportSubmission({ wa_id, message }) {
     '⚠️ Recording your report. Thank you for protecting others. I may follow up with a few questions.\n\n' +
       '━━━━━━━━━━━━━━━━━━\n🔙 Reply MENU to return'
   )
-  const queues = require('../../queues')
   const content = await extractContent(message)
-  await queues.enqueueReport({
+  const payload = {
     user_phone: wa_id,
     audio_url: content.audioUrl,
     audio_duration: content.audioDuration,
     description: content.text,
     screenshot_urls: (content.images || []).map((i) => i.url).filter(Boolean)
-  })
+  }
+  try {
+    const queues = require('../../queues')
+    await queues.enqueueReport(payload)
+  } catch (err) {
+    logger.warn({ err: err.message }, 'BullMQ report enqueue failed — processing inline')
+    const { processReport } = require('../../queues/report-processor')
+    processReport({ data: payload }).catch((e) =>
+      logger.error({ err: e.message }, 'inline report processing failed'))
+  }
 }
 
 async function handleFindStep({ wa_id, message, state }) {
