@@ -1,7 +1,24 @@
 'use strict'
 
 const voiceProvider = require('../ai/voice-provider')
+const supabase = require('../../config/supabase')
 const logger = require('../../utils/logger')
+const crypto = require('crypto')
+
+// Replicate rejects huge base64 data URIs reliably (>5MB) and silently truncates
+// some shorter ones. Uploading to Supabase Storage gives us a real HTTPS URL.
+async function uploadAudio(audioBytes) {
+  const key = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.ogg`
+  const { error } = await supabase.storage
+    .from('voice-clips')
+    .upload(key, audioBytes, { contentType: 'audio/ogg', upsert: false })
+  if (error) {
+    logger.warn({ err: error.message }, 'voice clip upload failed')
+    return null
+  }
+  const { data } = supabase.storage.from('voice-clips').getPublicUrl(key)
+  return data?.publicUrl || null
+}
 
 async function compute({ audioUrl, audioBytes, durationSeconds, snr } = {}) {
   if (!audioUrl && !audioBytes) {
@@ -14,7 +31,10 @@ async function compute({ audioUrl, audioBytes, durationSeconds, snr } = {}) {
   try {
     let source = audioUrl
     if (!source && audioBytes) {
-      source = `data:audio/ogg;base64,${Buffer.from(audioBytes).toString('base64')}`
+      source = await uploadAudio(audioBytes)
+      if (!source) {
+        return { signal_type: 'voice', value: null, confidence: 0, note: 'audio upload failed' }
+      }
     }
 
     const embedding = await voiceProvider.embed(source)
