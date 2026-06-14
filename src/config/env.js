@@ -33,6 +33,10 @@ const schema = z.object({
   REPLICATE_API_TOKEN: z.string().optional(),
   REPLICATE_VOICE_MODEL: z.string().optional(),
 
+  // Base64-encoded Netscape cookies.txt from a logged-in Instagram session.
+  // Without this, yt-dlp cannot download Instagram Reels (anonymous downloads blocked).
+  INSTAGRAM_COOKIES_B64: z.string().optional(),
+
   JWT_SECRET: z.string().min(32),
   ADMIN_PASSWORD_SALT: z.string().min(8),
   ADMIN_EMAIL: z.string().email().default('senator@checkam.ng'),

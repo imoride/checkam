@@ -80,7 +80,7 @@ async function start() {
   }
 }
 
-function logStartupHealth() {
+async function logStartupHealth() {
   const warnings = []
   if (!env.REPLICATE_API_TOKEN || !env.REPLICATE_VOICE_MODEL) {
     warnings.push('Voice provider not configured (REPLICATE_API_TOKEN / REPLICATE_VOICE_MODEL) — scammer voice DB is DISABLED.')
@@ -91,8 +91,28 @@ function logStartupHealth() {
   if (env.NODE_ENV === 'production' && env.BASE_URL.startsWith('http://localhost')) {
     warnings.push('BASE_URL still points to localhost in production — Paystack callbacks will break.')
   }
+  if (!env.INSTAGRAM_COOKIES_B64) {
+    warnings.push('INSTAGRAM_COOKIES_B64 not set — Instagram Reel downloads will fail (anon downloads blocked).')
+  }
+
+  // Verify the binaries the media pipeline depends on are actually callable.
+  try {
+    const scraper = require('./services/media/url-scraper')
+    const [ytdlp, ffmpeg, fpcalc] = await Promise.all([
+      scraper.ytdlpAvailable(),
+      scraper.ffmpegAvailable(),
+      require('./services/forensics/audio-fingerprint').fpcalcAvailable()
+    ])
+    if (!ytdlp)  warnings.push('yt-dlp NOT installed — social URL video downloads will fail.')
+    if (!ffmpeg) warnings.push('ffmpeg NOT installed — frame & audio extraction will fail.')
+    if (!fpcalc) warnings.push('fpcalc (libchromaprint-tools) NOT installed — audio fingerprint will fall back to weak hash.')
+    logger.info({ ytdlp, ffmpeg, fpcalc }, 'media binary availability')
+  } catch (err) {
+    logger.error({ err: err.message }, 'failed to probe media binaries')
+  }
+
   for (const w of warnings) logger.warn({ healthcheck: true }, w)
-  if (!warnings.length) logger.info('startup health: all critical envs present')
+  if (!warnings.length) logger.info('startup health: all critical envs and binaries present')
 }
 
 if (require.main === module) start()

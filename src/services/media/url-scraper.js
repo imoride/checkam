@@ -6,8 +6,33 @@ const fs = require('fs')
 const path = require('path')
 const os = require('os')
 const logger = require('../../utils/logger')
+const env = require('../../config/env')
 
 const execFileP = promisify(execFile)
+
+const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+
+// One-shot helper: write the base64-decoded cookies.txt to disk on first use
+// and cache the path so every yt-dlp call reuses it.
+let cookiesFilePath = null
+function getCookiesFilePath() {
+  if (cookiesFilePath) return cookiesFilePath
+  if (!env.INSTAGRAM_COOKIES_B64) return null
+  try {
+    const p = path.join(os.tmpdir(), 'checkam-ig-cookies.txt')
+    const decoded = Buffer.from(env.INSTAGRAM_COOKIES_B64, 'base64').toString('utf8')
+    if (!decoded.includes('instagram.com')) {
+      logger.warn('INSTAGRAM_COOKIES_B64 decoded content has no instagram.com entries — yt-dlp may still fail')
+    }
+    fs.writeFileSync(p, decoded, { mode: 0o600 })
+    cookiesFilePath = p
+    logger.info({ path: p }, 'instagram cookies file initialised')
+    return p
+  } catch (err) {
+    logger.error({ err: err.message }, 'failed to write instagram cookies file')
+    return null
+  }
+}
 
 const SOCIAL_REGEX = /(?:instagram\.com|facebook\.com|fb\.watch|tiktok\.com|twitter\.com|x\.com)\//i
 
@@ -43,13 +68,21 @@ async function downloadWithYtdlp(url, tmpDir) {
     '--socket-timeout', '30',
     '--retries', '2',
     '-f', 'best[filesize<50M]/best',
-    '--no-check-certificates'
+    '--no-check-certificates',
+    '--user-agent', MOBILE_UA,
+    '--add-header', 'Accept-Language:en-US,en;q=0.9'
   ]
 
+  const cookies = getCookiesFilePath()
+  if (cookies) args.push('--cookies', cookies)
+
   try {
-    await execFileP('yt-dlp', args, { timeout: 90000, cwd: tmpDir })
+    const { stderr } = await execFileP('yt-dlp', args, { timeout: 90000, cwd: tmpDir })
+    if (stderr && /login required|rate-limit|HTTP Error 4\d\d/i.test(stderr)) {
+      logger.warn({ stderr: stderr.slice(0, 400), url }, 'yt-dlp stderr indicates auth/rate-limit failure')
+    }
   } catch (err) {
-    logger.warn({ err: err.message, url }, 'yt-dlp download failed')
+    logger.warn({ err: err.message.slice(0, 400), url, hasCookies: !!cookies }, 'yt-dlp download failed')
     return null
   }
 

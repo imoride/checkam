@@ -4,7 +4,10 @@ services:
     env: node
     plan: starter
     rootDir: .
-    buildCommand: npm install
+    buildCommand: |
+      apt-get update -qq && apt-get install -y -qq ffmpeg python3-pip libchromaprint-tools > /dev/null 2>&1 || true
+      pip3 install --break-system-packages --quiet yt-dlp || pip3 install --quiet yt-dlp || true
+      npm install
     startCommand: npm start
     healthCheckPath: /health
     envVars:
@@ -48,6 +51,11 @@ services:
         sync: false
       - key: PHONE_HASH_SALT
         sync: false
+      # Base64-encoded cookies.txt from a logged-in Instagram session.
+      # Required so yt-dlp can download Reels (Instagram blocks anon downloads).
+      # See docs/INSTAGRAM_COOKIES.md for export instructions.
+      - key: INSTAGRAM_COOKIES_B64
+        sync: false
 
   - type: worker
     name: checkam-worker
@@ -55,8 +63,8 @@ services:
     plan: starter
     rootDir: .
     buildCommand: |
-      apt-get update -qq && apt-get install -y -qq ffmpeg python3-pip > /dev/null 2>&1
-      pip3 install --break-system-packages yt-dlp > /dev/null 2>&1
+      apt-get update -qq && apt-get install -y -qq ffmpeg python3-pip libchromaprint-tools > /dev/null 2>&1 || true
+      pip3 install --break-system-packages --quiet yt-dlp || pip3 install --quiet yt-dlp || true
       npm install
     startCommand: npm run worker
     envVars:
@@ -128,6 +136,10 @@ services:
           name: checkam-api
           type: web
           envVarKey: PHONE_HASH_SALT
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: INSTAGRAM_COOKIES_B64
       - key: NODE_ENV
         value: production
 
