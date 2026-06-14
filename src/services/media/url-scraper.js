@@ -156,9 +156,24 @@ async function scrapeOgImages(url) {
     const titleMatch = html.match(/property="og:title"\s+content="([^"]+)"/i)
     const text = [titleMatch?.[1], descMatch?.[1]].filter(Boolean).join('\n')
 
+    // Reserved Instagram/TikTok/X path segments that look like handles but aren't.
+    // E.g. instagram.com/reel/XYZ -> "reel" is NOT the agent, it's the content type.
+    const RESERVED_HANDLES = new Set([
+      'reel', 'reels', 'p', 'tv', 'stories', 'story', 'explore', 'share',
+      'video', 'watch', 'i', 'directory', 'accounts', 'web', 'tag', 'tags',
+      'discover', 'live', 'embed', 'about', 'help', 'legal', 'home'
+    ])
     let handle = null
     const handleMatch = url.match(/(?:instagram\.com|tiktok\.com\/@|x\.com|twitter\.com)\/([^/?#]+)/i)
-    if (handleMatch) handle = handleMatch[1]
+    if (handleMatch && !RESERVED_HANDLES.has(handleMatch[1].toLowerCase())) {
+      handle = handleMatch[1]
+    }
+    // For Instagram reels/posts, try to pull the real handle from og:title (format: "Name (@handle) ...").
+    if (!handle) {
+      const ogTitle = html.match(/property="og:title"\s+content="([^"]+)"/i)?.[1] || ''
+      const fromTitle = ogTitle.match(/@([A-Za-z0-9._]+)/)
+      if (fromTitle) handle = fromTitle[1]
+    }
 
     let platform = null
     if (/instagram/i.test(url)) platform = 'instagram'

@@ -2,6 +2,7 @@
 
 const supabase = require('../../config/supabase')
 const logger = require('../../utils/logger')
+const { normaliseUrl } = require('./url-normalise')
 
 // Weights from forensic-spec-v3 / api-flows §6.1
 const WEIGHTS = {
@@ -29,7 +30,8 @@ function addScore(map, agent_id, points, signal) {
 // Cheapest, most-decisive match: if THIS exact URL already exists in listings,
 // the agent that owns it gets a full-confidence score. Catches re-posts of the
 // same listing instantly without needing image / voice extraction at all.
-async function urlExactMatch(map, url) {
+async function urlExactMatch(map, rawUrl) {
+  const url = normaliseUrl(rawUrl)
   if (!url) return
   const { data, error } = await supabase
     .from('listings')
@@ -37,7 +39,11 @@ async function urlExactMatch(map, url) {
     .eq('source_url', url)
     .not('agent_id', 'is', null)
     .limit(5)
-  if (error || !data) return
+  if (error) {
+    logger.warn({ err: error.message, url }, 'urlExactMatch query failed')
+    return
+  }
+  if (!data?.length) return
   for (const row of data) addScore(map, row.agent_id, WEIGHTS.url_exact, 'url_exact')
 }
 
