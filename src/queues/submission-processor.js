@@ -7,6 +7,7 @@ const forensics = require('../services/forensics')
 const scammerCheck = require('../services/matching/scammer-check')
 const rentalStatusCheck = require('../services/matching/rental-status-check')
 const { findMatches } = require('../services/matching/candidate-finder')
+const { upsertAgentAndListing } = require('../services/matching/upsert-listing')
 const { generate } = require('../services/matching/verdict-generator')
 const { resolveMedia } = require('../services/media/pipeline')
 const wa = require('../services/messaging/whatsapp-send')
@@ -69,6 +70,26 @@ async function processSubmission(job) {
       return { submission_id: null, verdict_type: 'TIMEOUT', confidence: 0 }
     }
 
+    // 2b. Upsert agent + listing so signals can be tagged with their IDs.
+    //     Without this, the fingerprints persist with agent_id=null and the
+    //     matcher's addScore() silently drops every row — the core bug that
+    //     caused identical URL re-submissions to return NEW LISTING.
+    const { agent_id: upsertedAgentId, listing_id: upsertedListingId } = await upsertAgentAndListing({
+      handle: resolved.handle,
+      platform: resolved.platform,
+      url,
+      text: resolved.text,
+      price: content?.price
+    })
+    logger.info({
+      submission_id_pending: true,
+      handle: resolved.handle,
+      platform: resolved.platform,
+      url,
+      upsertedAgentId,
+      upsertedListingId
+    }, 'upserted agent/listing for submission')
+
     // 3. CHECK SCAMMER DATABASE FIRST.
     const scammer = await scammerCheck.checkVoice(signals.voice?.value)
 
@@ -79,7 +100,7 @@ async function processSubmission(job) {
     })
 
     // 5. Standard candidate matching.
-    const candidates = scammer ? [] : await findMatches(signals)
+    const candidates = scammer ? [] : await findMatches(signals, { url })
 
     // 6. Verdict.
     const submission = { price: content?.price }
@@ -87,7 +108,7 @@ async function processSubmission(job) {
       candidates,
       submission,
       scammer,
-      listingId: signals.posting_metadata?.value?.listing_id || null
+      listingId: upsertedListingId || signals.posting_metadata?.value?.listing_id || null
     })
     if (statusWarning) verdict.message = statusWarning + verdict.message
 
@@ -106,7 +127,7 @@ async function processSubmission(job) {
       },
       source_url: url || null,
       source_platform: resolved.platform || signals.posting_metadata?.value?.platform || null,
-      matched_agent_id: verdict.agents?.[0]?.agent_id || null,
+      matched_agent_id: verdict.agents?.[0]?.agent_id || upsertedAgentId || null,
       match_confidence: verdict.confidence || 0,
       verdict_type: verdict.verdict_type,
       candidates: verdict.agents || [],
@@ -118,8 +139,12 @@ async function processSubmission(job) {
     }
     const submission_id = row?.id
 
-    // 7. Persist signals.
-    if (submission_id) await persistSignals(submission_id, signals).catch((err) =>
+    // 7. Persist signals — TAG with upserted agent/listing IDs so future
+    //    submissions can match this one via candidate-finder.
+    if (submission_id) await persistSignals(submission_id, signals, {
+      agent_id: upsertedAgentId,
+      listing_id: upsertedListingId
+    }).catch((err) =>
       logger.error({ err: err.message, submission_id }, 'persist signals failed')
     )
 
@@ -136,12 +161,15 @@ async function processSubmission(job) {
   }
 }
 
-async function persistSignals(submission_id, signals) {
+async function persistSignals(submission_id, signals, ctx = {}) {
   const tasks = []
+  const { agent_id = null, listing_id = null } = ctx
 
   for (const fp of signals.image_fingerprint?.value || []) {
     tasks.push(supabase.from('image_fingerprints').insert({
       submission_id,
+      agent_id,
+      listing_id,
       phash: fp.phash,
       dhash: fp.dhash,
       source_url: fp.source_url,
@@ -153,6 +181,7 @@ async function persistSignals(submission_id, signals) {
   if (signals.voice?.value) {
     tasks.push(supabase.from('voice_embeddings').insert({
       submission_id,
+      agent_id,
       embedding: signals.voice.value,
       duration_seconds: signals.voice.duration,
       snr: signals.voice.quality
@@ -162,6 +191,7 @@ async function persistSignals(submission_id, signals) {
   if (signals.writing_style?.value) {
     tasks.push(supabase.from('writing_styles').insert({
       submission_id,
+      agent_id,
       style: signals.writing_style.value,
       fingerprint_summary: signals.writing_style.value.fingerprint_summary
     }))
@@ -170,9 +200,21 @@ async function persistSignals(submission_id, signals) {
   if (signals.videographer_style?.value) {
     tasks.push(supabase.from('videographer_styles').insert({
       submission_id,
+      agent_id,
       ai_analysis: JSON.stringify(signals.videographer_style.value.ai_analysis || ''),
       technical_metadata: signals.videographer_style.value.technical_metadata
     }))
+  }
+
+  // Phone numbers detected in the listing → link to agent for future phone matching.
+  if (agent_id && Array.isArray(signals.phone?.value)) {
+    for (const phone of signals.phone.value) {
+      if (!phone) continue
+      tasks.push(supabase.from('agent_phones').upsert(
+        { agent_id, phone_e164: phone },
+        { onConflict: 'agent_id,phone_e164', ignoreDuplicates: true }
+      ))
+    }
   }
 
   for (const key of ['environmental_clues', 'posting_metadata', 'account_metadata', 'network_graph', 'audio_fingerprint']) {
