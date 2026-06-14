@@ -233,40 +233,65 @@ async function scrapeOgImages(url) {
 async function scrapeAccountMetadata({ url, handle, platform }) {
   if (!handle || !platform) return null
 
-  const profileUrl = buildProfileUrl(handle, platform)
-  if (!profileUrl) return null
+  const candidateUrls = buildProfileUrls(handle, platform)
+  if (!candidateUrls.length) return null
 
-  try {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 15000)
-    const res = await fetch(profileUrl, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; CheckAmBot/1.0)',
-        Accept: 'text/html'
-      },
-      signal: controller.signal,
-      redirect: 'follow'
-    })
-    clearTimeout(timeout)
-    if (!res.ok) return null
+  for (const profileUrl of candidateUrls) {
+    try {
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 15000)
+      const res = await fetch(profileUrl, {
+        headers: {
+          'User-Agent': MOBILE_UA,
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'en-US,en;q=0.9'
+        },
+        signal: controller.signal,
+        redirect: 'follow'
+      })
+      clearTimeout(timeout)
+      if (!res.ok) {
+        logger.warn({ status: res.status, profileUrl }, 'profile fetch non-200')
+        continue
+      }
 
-    const html = await res.text()
-    return parseAccountHtml(html, platform)
-  } catch (err) {
-    logger.warn({ err: err.message, handle, platform }, 'account metadata scrape failed')
-    return null
+      const html = await res.text()
+      const parsed = parseAccountHtml(html, platform)
+      // If we got any signal (bio / followers / hasProfilePic), use it.
+      if (parsed && (parsed.bio || parsed.followerCount != null || parsed.hasProfilePic != null)) {
+        logger.info({ profileUrl, bioLen: parsed.bio?.length || 0, platform }, 'profile scrape ok')
+        return parsed
+      }
+    } catch (err) {
+      logger.warn({ err: err.message, profileUrl }, 'profile scrape failed')
+    }
   }
+  return null
 }
 
-function buildProfileUrl(handle, platform) {
+function buildProfileUrls(handle, platform) {
   const h = handle.replace(/^@/, '')
   switch (platform) {
-    case 'instagram': return `https://www.instagram.com/${h}/`
-    case 'tiktok':    return `https://www.tiktok.com/@${h}`
+    case 'instagram': return [
+      `https://www.instagram.com/${h}/`,
+      `https://www.instagram.com/${h}/?hl=en`
+    ]
+    case 'tiktok': return [
+      `https://www.tiktok.com/@${h}`,
+      `https://m.tiktok.com/@${h}`,
+      `https://www.tiktok.com/@${h}?lang=en`
+    ]
     case 'x':
-    case 'twitter':   return `https://x.com/${h}`
-    case 'facebook':  return `https://www.facebook.com/${h}`
-    default: return null
+    case 'twitter': return [
+      `https://x.com/${h}`,
+      `https://twitter.com/${h}`,
+      `https://nitter.net/${h}`
+    ]
+    case 'facebook': return [
+      `https://www.facebook.com/${h}`,
+      `https://m.facebook.com/${h}`
+    ]
+    default: return []
   }
 }
 
@@ -291,9 +316,33 @@ function parseAccountHtml(html, platform) {
     result.postCount = parseCount(ogDesc.match(/([\d.,KM]+)\s+Posts?/i)?.[1])
   }
 
-  // TikTok: "Username (@handle) on TikTok | 1.2M Likes. 12.3K Followers."
-  if (platform === 'tiktok' && ogDesc) {
-    result.followerCount = parseCount(ogDesc.match(/([\d.,KM]+)\s+Followers/i)?.[1])
+  // TikTok stores the real bio + signature inside their hydration JSON blob.
+  // The og:description on a profile is usually "Username (@handle) on TikTok |
+  // X.X Likes. Y.Y Followers. <bio first line>" — not always reliable.
+  if (platform === 'tiktok') {
+    if (ogDesc) {
+      result.followerCount = parseCount(ogDesc.match(/([\d.,KM]+)\s+Followers/i)?.[1])
+    }
+    // Pull SIGI_STATE / UNIVERSAL_DATA blobs for full bio + signature.
+    const universalBlob = html.match(/<script[^>]*id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]+?)<\/script>/)?.[1]
+    const sigiBlob = html.match(/<script[^>]*id="SIGI_STATE"[^>]*>([\s\S]+?)<\/script>/)?.[1]
+    for (const blob of [universalBlob, sigiBlob]) {
+      if (!blob) continue
+      try {
+        const parsed = JSON.parse(blob)
+        // TikTok user info path varies — search recursively for signature/bioLink.
+        const sig = deepFind(parsed, ['signature', 'bio', 'desc'])
+        if (sig && typeof sig === 'string') {
+          result.bio = sig.slice(0, 500)
+          break
+        }
+      } catch { /* ignore parse errors */ }
+    }
+    // Fallback: meta name="description"
+    if (!result.bio) {
+      const metaDesc = html.match(/<meta\s+name="description"\s+content="([^"]+)"/i)?.[1]
+      if (metaDesc) result.bio = metaDesc.slice(0, 500)
+    }
   }
 
   // X / Twitter: JSON-LD `interactionStatistic` or visible counts.
@@ -313,6 +362,19 @@ function parseAccountHtml(html, platform) {
   }
 
   return result
+}
+
+function deepFind(obj, keys, depth = 0) {
+  if (depth > 8 || obj == null) return null
+  if (typeof obj !== 'object') return null
+  for (const k of keys) {
+    if (typeof obj[k] === 'string' && obj[k].length > 5) return obj[k]
+  }
+  for (const v of Object.values(obj)) {
+    const hit = deepFind(v, keys, depth + 1)
+    if (hit) return hit
+  }
+  return null
 }
 
 function parseCount(str) {

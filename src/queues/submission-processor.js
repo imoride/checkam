@@ -99,6 +99,31 @@ async function processSubmission(job) {
       imageFingerprints: signals.image_fingerprint?.value || []
     })
 
+    // 4a. Persist extracted price to listings.price_naira so the reveal shows it.
+    if (upsertedListingId && signals.price?.value?.value_naira) {
+      const { error: priceErr } = await supabase
+        .from('listings')
+        .update({ price_naira: signals.price.value.value_naira })
+        .eq('id', upsertedListingId)
+      if (priceErr) logger.warn({ err: priceErr.message }, 'listing price update failed')
+      else logger.info({ price: signals.price.value }, 'persisted price to listing')
+    }
+
+    // 4b. Persist phones to agent_phones EARLY so the verdict can show them.
+    //     Without this, the free preview / reveal would still say "Phone: —"
+    //     because enrichAgent reads agent_phones, which only gets populated
+    //     in persistSignals at step 7.
+    if (upsertedAgentId && Array.isArray(signals.phone?.value) && signals.phone.value.length) {
+      const phoneRows = signals.phone.value
+        .filter(Boolean)
+        .map((phone_e164) => ({ agent_id: upsertedAgentId, phone_e164 }))
+      const { error: phoneErr } = await supabase
+        .from('agent_phones')
+        .upsert(phoneRows, { onConflict: 'agent_id,phone_e164', ignoreDuplicates: true })
+      if (phoneErr) logger.warn({ err: phoneErr.message }, 'early agent_phones upsert failed')
+      else logger.info({ count: phoneRows.length, agent_id: upsertedAgentId }, 'early phone persist ok')
+    }
+
     // 5. Standard candidate matching.
     const candidates = scammer ? [] : await findMatches(signals, {
       url,
@@ -107,7 +132,7 @@ async function processSubmission(job) {
     })
 
     // 6. Verdict.
-    const submission = { price: content?.price }
+    const submission = { price: signals.price?.value?.value_naira || content?.price }
     const verdict = await generate({
       candidates,
       submission,

@@ -32,7 +32,10 @@ async function upsertAgentAndListing({ handle, platform, url, text, price }) {
           {
             primary_handle: effectiveHandle,
             primary_platform: effectivePlatform,
-            display_name: handle || 'Unverified listing source',
+            // display_name is the real platform handle ONLY. Never accept caption
+            // text or scraped description here; a generic placeholder is fine
+            // and the dashboard can manually upgrade it.
+            display_name: handle ? handle : `${effectivePlatform}: unverified`,
             status: 'unverified',
             last_seen_at: new Date().toISOString()
           },
@@ -72,6 +75,17 @@ async function upsertAgentAndListing({ handle, platform, url, text, price }) {
       } else {
         listing_id = data?.id || null
         if (!agent_id && data?.agent_id) agent_id = data.agent_id
+      }
+
+      // If we now have a real agent_id but the listing previously stored a
+      // __url: placeholder agent_id, force the update so future reveals show
+      // the real handle instead of "platform: unverified".
+      if (agent_id && handle && data?.agent_id && data.agent_id !== agent_id) {
+        await supabase.from('listings')
+          .update({ agent_id })
+          .eq('id', data.id)
+        logger.info({ listing_id: data.id, old_agent: data.agent_id, new_agent: agent_id },
+          'reassigned listing from placeholder to real agent')
       }
     } catch (err) {
       logger.warn({ err: err.message }, 'listing upsert threw')

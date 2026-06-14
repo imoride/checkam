@@ -11,6 +11,8 @@ const posting = require('./posting-metadata')
 const account = require('./account-metadata')
 const network = require('./network-graph')
 const crossPlatform = require('./cross-platform-discovery')
+const price = require('./price-extractor')
+const { transcribe } = require('../ai/whisper')
 const logger = require('../../utils/logger')
 
 async function runAll(input = {}) {
@@ -26,8 +28,15 @@ async function runAll(input = {}) {
     audioUrl = await voice.uploadAudio(input.audioBytes).catch(() => null)
   }
 
+  // Transcribe ONCE so phone-extractor + price-extractor share the result.
+  let transcript = null
+  if (audioUrl) {
+    transcript = await transcribe(audioUrl).catch(() => null)
+  }
+
   const tasks = [
-    ['phone',                phone.extract({ text: input.text, images: input.images, videoFrames: input.videoFrames, audioUrl })],
+    ['phone',                phone.extract({ text: input.text, images: input.images, videoFrames: input.videoFrames, transcript })],
+    ['price',                price.extract({ text: input.text, transcript })],
     ['image_fingerprint',    image.compute(allVisuals)],
     ['voice',                voice.compute({ audioUrl, audioBytes: input.audioBytes, durationSeconds: input.audioDuration, snr: input.audioSnr })],
     ['audio_fingerprint',    audio.compute({ audioBytes: input.audioBytes, durationSeconds: input.audioDuration })],

@@ -32,7 +32,7 @@ function findInText(text) {
   return [...out]
 }
 
-async function extract({ text, images = [], videoFrames = [], audioUrl } = {}) {
+async function extract({ text, images = [], videoFrames = [], transcript, audioUrl } = {}) {
   const phones = new Set()
   const sources = { caption: 0, image_ocr: 0, frame_ocr: 0, audio_transcript: 0 }
 
@@ -48,12 +48,11 @@ async function extract({ text, images = [], videoFrames = [], audioUrl } = {}) {
     for (const p of findInText(ocr)) { phones.add(p); sources.frame_ocr++ }
   }
 
-  // Whisper transcript of the audio — catches numbers SPOKEN in the reel.
-  if (audioUrl) {
-    const transcript = await transcribe(audioUrl)
-    if (transcript) {
-      for (const p of findInText(transcript)) { phones.add(p); sources.audio_transcript++ }
-    }
+  // Use pre-computed transcript if provided, else fetch one from audioUrl.
+  let tx = transcript
+  if (!tx && audioUrl) tx = await transcribe(audioUrl)
+  if (tx) {
+    for (const p of findInText(tx)) { phones.add(p); sources.audio_transcript++ }
   }
 
   const value = [...phones]
