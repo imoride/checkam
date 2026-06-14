@@ -88,7 +88,8 @@ async function processSubmission(job) {
       platform: resolved.platform,
       url,
       text: resolved.text,
-      price: content?.price
+      price: content?.price,
+      postedAt: resolved.postedAt
     })
     logger.info({
       submission_id_pending: true,
@@ -146,7 +147,8 @@ async function processSubmission(job) {
       candidates,
       submission,
       scammer,
-      listingId: upsertedListingId || signals.posting_metadata?.value?.listing_id || null
+      listingId: upsertedListingId || signals.posting_metadata?.value?.listing_id || null,
+      userAgentId: upsertedAgentId
     })
     if (statusWarning) verdict.message = statusWarning + verdict.message
 

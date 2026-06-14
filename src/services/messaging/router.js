@@ -99,7 +99,7 @@ async function handleRevealKeyword(to) {
     .from('submissions')
     .select('id, verdict_type')
     .eq('user_phone_hash', hashPhone(to))
-    .in('verdict_type', ['CONFIRMED_MATCH', 'MULTI_CANDIDATE'])
+    .in('verdict_type', ['CONFIRMED_MATCH', 'MULTI_CANDIDATE', 'VERIFIED_ORIGINAL', 'SUSPICIOUS_REPOST'])
     .eq('paid_unlock', false)
     .order('created_at', { ascending: false })
     .limit(1)
@@ -116,7 +116,8 @@ async function handleRevealKeyword(to) {
   }
 
   try {
-    const kind = submission.verdict_type === 'MULTI_CANDIDATE' ? 'multi' : 'detect'
+    const multiVerdicts = new Set(['MULTI_CANDIDATE', 'SUSPICIOUS_REPOST'])
+    const kind = multiVerdicts.has(submission.verdict_type) ? 'multi' : 'detect'
     const amount = kind === 'multi' ? env.MULTI_CANDIDATE_UNLOCK_PRICE_KOBO : env.UNLOCK_PRICE_KOBO
     const { payment_url } = await initializeUnlock({
       submission_id: submission.id,

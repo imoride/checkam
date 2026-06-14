@@ -201,8 +201,9 @@ async function scrapeOgImages(url) {
     const timeout = setTimeout(() => controller.abort(), 15000)
     const res = await fetch(url, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (compatible; CheckAmBot/1.0)',
-        Accept: 'text/html'
+        'User-Agent': MOBILE_UA,
+        Accept: 'text/html,application/xhtml+xml',
+        'Accept-Language': 'en-US,en;q=0.9'
       },
       signal: controller.signal,
       redirect: 'follow'
@@ -222,7 +223,23 @@ async function scrapeOgImages(url) {
 
     const descMatch = html.match(/property="og:description"\s+content="([^"]+)"/i)
     const titleMatch = html.match(/property="og:title"\s+content="([^"]+)"/i)
-    const text = [titleMatch?.[1], descMatch?.[1]].filter(Boolean).join('\n')
+
+    // PLATFORM-SPECIFIC: pull the FULL caption + post date from the JSON blob
+    // because og:description on TikTok/Instagram is the truncated 1-line preview
+    // and never includes price text like "1.6M yearly" or phone numbers.
+    let fullCaption = null
+    let postedAt = null
+    if (/tiktok\.com/i.test(url)) {
+      const sigi = extractFromTikTokBlob(html)
+      if (sigi?.desc) fullCaption = sigi.desc
+      if (sigi?.createTime) postedAt = new Date(sigi.createTime * 1000).toISOString()
+    } else if (/instagram\.com/i.test(url)) {
+      const meta = extractFromInstagramBlob(html)
+      if (meta?.caption) fullCaption = meta.caption
+      if (meta?.taken_at) postedAt = new Date(meta.taken_at * 1000).toISOString()
+    }
+
+    const text = [titleMatch?.[1], fullCaption || descMatch?.[1]].filter(Boolean).join('\n')
 
     // Reserved Instagram/TikTok/X path segments that look like handles but aren't.
     // E.g. instagram.com/reel/XYZ -> "reel" is NOT the agent, it's the content type.
@@ -262,11 +279,70 @@ async function scrapeOgImages(url) {
     else if (/tiktok/i.test(url)) platform = 'tiktok'
     else if (/twitter|x\.com/i.test(url)) platform = 'x'
 
-    return { images, text, handle, platform }
+    logger.info({ url, platform, handle, textLen: text.length, hasCaption: !!fullCaption, postedAt }, 'og scrape result')
+    return { images, text, handle, platform, postedAt }
   } catch (err) {
     logger.warn({ err: err.message, url }, 'og scrape failed')
-    return { images: [], text: '', handle: null, platform: null }
+    return { images: [], text: '', handle: null, platform: null, postedAt: null }
   }
+}
+
+// TikTok embeds the full video metadata in a JSON blob inside the page HTML.
+// The full caption (with prices), createTime, and signature live here.
+function extractFromTikTokBlob(html) {
+  const universal = html.match(/<script[^>]*id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]+?)<\/script>/)?.[1]
+  const sigi = html.match(/<script[^>]*id="SIGI_STATE"[^>]*>([\s\S]+?)<\/script>/)?.[1]
+  for (const blob of [universal, sigi]) {
+    if (!blob) continue
+    try {
+      const parsed = JSON.parse(blob)
+      const desc = deepFind(parsed, ['desc'])
+      const createTime = deepFind(parsed, ['createTime', 'create_time'])
+      if (desc || createTime) return { desc, createTime: Number(createTime) || null }
+    } catch { /* ignore */ }
+  }
+  return null
+}
+
+// Instagram embeds GraphQL JSON. The post caption + timestamp live in
+// edge_media_to_caption.edges[0].node.text and taken_at_timestamp.
+function extractFromInstagramBlob(html) {
+  // Modern IG inlines window.__additionalDataLoaded or a sharedData script.
+  const additional = html.match(/window\.__additionalDataLoaded\(\s*['"][^'"]+['"]\s*,\s*({[\s\S]+?})\s*\);/)?.[1]
+  const shared = html.match(/<script[^>]*type="application\/json"[^>]*>([\s\S]+?)<\/script>/g)
+  const blobs = []
+  if (additional) blobs.push(additional)
+  if (shared) {
+    for (const tag of shared) {
+      const body = tag.replace(/^<script[^>]*>/, '').replace(/<\/script>$/, '')
+      blobs.push(body)
+    }
+  }
+  for (const blob of blobs) {
+    try {
+      const parsed = JSON.parse(blob)
+      const captionEdge = deepFind(parsed, ['edge_media_to_caption'])
+      const taken_at = deepFind(parsed, ['taken_at_timestamp', 'taken_at'])
+      const caption = captionEdge?.edges?.[0]?.node?.text
+      if (caption || taken_at) return { caption, taken_at: Number(taken_at) || null }
+    } catch { /* ignore */ }
+  }
+  return null
+}
+
+// Walk nested object/array looking for any of the named keys; return first hit.
+function deepFind(obj, keys, depth = 0) {
+  if (!obj || depth > 8) return null
+  if (typeof obj !== 'object') return null
+  for (const k of keys) {
+    if (k in obj && obj[k] != null && typeof obj[k] !== 'object') return obj[k]
+    if (k in obj && typeof obj[k] === 'object') return obj[k]  // for edge structures
+  }
+  for (const v of (Array.isArray(obj) ? obj : Object.values(obj))) {
+    const hit = deepFind(v, keys, depth + 1)
+    if (hit != null) return hit
+  }
+  return null
 }
 
 // Scrape lightweight account metadata from a social-media profile page.
@@ -404,19 +480,6 @@ function parseAccountHtml(html, platform) {
   }
 
   return result
-}
-
-function deepFind(obj, keys, depth = 0) {
-  if (depth > 8 || obj == null) return null
-  if (typeof obj !== 'object') return null
-  for (const k of keys) {
-    if (typeof obj[k] === 'string' && obj[k].length > 5) return obj[k]
-  }
-  for (const v of Object.values(obj)) {
-    const hit = deepFind(v, keys, depth + 1)
-    if (hit) return hit
-  }
-  return null
 }
 
 function parseCount(str) {

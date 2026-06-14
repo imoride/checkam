@@ -9,7 +9,7 @@ const supabase = require('../../config/supabase')
 const logger = require('../../utils/logger')
 const { normaliseUrl } = require('./url-normalise')
 
-async function upsertAgentAndListing({ handle, platform, url, text, price }) {
+async function upsertAgentAndListing({ handle, platform, url, text, price, postedAt }) {
   let agent_id = null
   let listing_id = null
   const normalisedUrl = normaliseUrl(url)
@@ -64,6 +64,11 @@ async function upsertAgentAndListing({ handle, platform, url, text, price }) {
             source_platform: platform || null,
             raw_text: text ? text.slice(0, 2000) : null,
             price_naira: price || null,
+            // first_seen_at = true post date from the platform when we have it;
+            // otherwise leave NULL on insert (defaults to created_at == NOW).
+            // upsert won't downgrade a known first_seen_at because the column
+            // is only set on insert via this payload, never overwritten.
+            first_seen_at: postedAt || undefined,
             last_seen_at: new Date().toISOString()
           },
           { onConflict: 'source_url', ignoreDuplicates: false }

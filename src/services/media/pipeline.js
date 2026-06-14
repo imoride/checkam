@@ -95,6 +95,7 @@ async function resolveFromUrl(url, out) {
   if (og.text) out.text = [out.text, og.text].filter(Boolean).join('\n')
   if (og.handle) out.handle = og.handle
   if (og.platform) out.platform = og.platform
+  if (og.postedAt) out.postedAt = og.postedAt
   for (const imgBuf of og.images) {
     if (!out.images.some((existing) => existing.length === imgBuf.length)) {
       out.images.push(imgBuf)

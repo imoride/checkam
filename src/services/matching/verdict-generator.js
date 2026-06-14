@@ -20,10 +20,12 @@ async function enrichAgent(agent_id) {
   return {
     agent_id,
     name: agent?.display_name || agent?.primary_handle || 'Unnamed agent',
+    primary_handle: agent?.primary_handle,
     phones: (phones || []).map((p) => p.phone_e164),
     platforms: [...new Set((listings || []).map((l) => l.source_platform).filter(Boolean))],
     first_seen: first.first_seen_at || agent?.first_seen_at,
     first_price: first.price_naira,
+    listings_count: listings?.length || 0,
     trust_score: agent?.trust_score,
     status: agent?.status
   }
@@ -226,34 +228,148 @@ function revealMessage(agents) {
 }
 
 // ---------- Top-level orchestration ----------
-
-async function generate({ candidates = [], submission = {}, scammer = null, listingId = null } = {}) {
+// New verdict logic compares the USER-submitted agent vs the EARLIEST poster
+// of the same property:
+//   A) user IS the original poster      → VERIFIED_ORIGINAL
+//   B) user is a RE-POSTER (later)       → SUSPICIOUS_REPOST
+//   C) no meaningful candidate match     → NEW_LISTING
+async function generate({ candidates = [], submission = {}, scammer = null, listingId = null, userAgentId = null } = {}) {
   if (scammer?.is_scammer) return knownScammerVerdict(scammer)
 
   const banner = await rentalStatusBanner(listingId)
-  const top = candidates[0]
 
-  // Master forensic spec thresholds:
-  //   < 30  → NEW_LISTING       (no meaningful overlap)
-  //   30-59 → POSSIBLE_MATCH    (weak signal, warning shown)
-  //   60-94 → LIKELY_MATCH      (multi-candidate reveal)
-  //   ≥ 95  → CONFIRMED_MATCH   (single strong match)
+  // Enrich the USER's agent (always — we need to display who they submitted)
+  const userAgent = userAgentId ? await enrichAgent(userAgentId) : null
+
+  // Filter out the user's own agent from candidate list when scoring
+  // (the urlExactMatch may have included them).
+  const externalCandidates = candidates.filter((c) => c.agent_id !== userAgentId)
+  const topExternal = externalCandidates[0]
+
   let verdict
-  if (!top || top.score < 30) verdict = noMatchVerdict()
-  else if (top.score < 60) verdict = weakSignalVerdict()
-  else if (top.score < 95) {
-    const enriched = await Promise.all(candidates.slice(0, 3).map(async (c) => {
-      const e = await enrichAgent(c.agent_id)
-      return { ...c, ...(e || {}) }
-    }))
-    verdict = multiAgentVerdict(enriched, submission)
+  // CASE C: no real forensic overlap with anyone else.
+  // BUT if the user is an established agent (has prior listings beyond this one),
+  // they are the verified original poster of their own content.
+  if (!topExternal || topExternal.score < 30) {
+    if (userAgent && userAgent.listings_count > 1) {
+      verdict = verifiedOriginalVerdict({ userAgent, submission })
+    } else {
+      verdict = newListingVerdict({ userAgent, submission })
+    }
   } else {
-    const enriched = await enrichAgent(top.agent_id)
-    verdict = strongMatchVerdict({ ...top, ...(enriched || {}) }, submission)
+    // Decide A vs B by comparing first_seen_at
+    const enrichedTop = { ...topExternal, ...(await enrichAgent(topExternal.agent_id) || {}) }
+    const userFirst = userAgent?.first_seen ? new Date(userAgent.first_seen).getTime() : Infinity
+    const otherFirst = enrichedTop.first_seen ? new Date(enrichedTop.first_seen).getTime() : Infinity
+
+    if (userFirst <= otherFirst) {
+      // User posted at or before the matched candidate.
+      verdict = verifiedOriginalVerdict({ userAgent, submission })
+    } else {
+      verdict = suspiciousRepostVerdict({ userAgent, originalPoster: enrichedTop, submission })
+    }
   }
 
   if (banner) verdict.message = banner + verdict.message
   return verdict
+}
+
+// CASE A: user-submitted agent is the original or earliest poster.
+function verifiedOriginalVerdict({ userAgent, submission }) {
+  const handle = userAgent?.name || userAgent?.primary_handle || 'this agent'
+  const firstSeen = userAgent?.first_seen ? relativeDate(userAgent.first_seen) : 'today'
+  const firstSeenLabel = userAgent?.first_seen_source === 'platform' ? 'on platform' : 'on CheckAm'
+  const platforms = userAgent?.platforms?.length ? platformsLine(userAgent.platforms) : 'this platform'
+  const phone = userAgent?.phones?.[0] || '—'
+  const price = submission?.price ? NAIRA_DIRECT(submission.price) : 'not detected'
+
+  const body =
+    '✅ VERIFIED ORIGINAL POSTER\n\n' +
+    `This agent (${handle}) is the FIRST to post this property.\n\n` +
+    `📅 First seen ${firstSeenLabel}: ${firstSeen}\n` +
+    `💰 Posted price: ${price}\n` +
+    `📍 Found on: ${platforms}\n` +
+    `📞 Phone (from bio): ${maskPhone(phone)}\n\n` +
+    '✅ Safer to proceed — but still verify in person.\n\n' +
+    '🛡️ SAFETY:\n' +
+    '✓ Inspect in daylight\n' +
+    '✓ Bring someone with you\n' +
+    '✓ Never pay deposit before meeting landlord\n\n' +
+    '━━━━━━━━━━━━━━━━━━\n' +
+    `🔓 Reveal unmasked phone for ${NAIRA(env.UNLOCK_PRICE_KOBO)}: Reply REVEAL\n` +
+    '🔙 Reply MENU to return'
+
+  return {
+    verdict_type: 'VERIFIED_ORIGINAL',
+    confidence: 95,
+    requires_payment: phone !== '—',
+    unlock_price_kobo: env.UNLOCK_PRICE_KOBO,
+    agents: userAgent ? [userAgent] : [],
+    message: body
+  }
+}
+
+// CASE B: user-submitted agent posted AFTER somebody else — likely re-poster.
+function suspiciousRepostVerdict({ userAgent, originalPoster, submission }) {
+  const userHandle = userAgent?.name || 'this agent'
+  const origHandle = originalPoster?.name || 'another agent'
+  const userFirst = userAgent?.first_seen ? relativeDate(userAgent.first_seen) : 'recently'
+  const origFirst = originalPoster?.first_seen ? relativeDate(originalPoster.first_seen) : 'earlier'
+  const origPrice = originalPoster?.first_price ? NAIRA_DIRECT(originalPoster.first_price) : 'unknown'
+  const userPrice = submission?.price ? NAIRA_DIRECT(submission.price) : null
+  const markup = (originalPoster?.first_price && submission?.price)
+    ? submission.price - originalPoster.first_price
+    : null
+
+  let body =
+    '⚠️ SUSPICIOUS — RE-POSTED LISTING\n\n' +
+    `You're looking at: ${maskName(userHandle)}\n` +
+    `But original poster was: ${maskName(origHandle)}\n\n` +
+    `📅 They posted first: ${origFirst}\n` +
+    `📅 ${maskName(userHandle)} posted: ${userFirst}\n` +
+    `💰 Original price: ${origPrice}\n`
+  if (userPrice) body += `💰 ${maskName(userHandle)} shown price: ${userPrice}\n`
+  if (markup && markup > 0) {
+    body += `📈 Markup: ${NAIRA_DIRECT(markup)} above the original\n`
+  }
+  body +=
+    `\n⚠️ Contact ${maskName(origHandle)} directly instead — re-posters often inflate prices or never deliver.\n\n` +
+    '━━━━━━━━━━━━━━━━━━\n' +
+    `🔓 Reveal both contacts for ${NAIRA(env.MULTI_CANDIDATE_UNLOCK_PRICE_KOBO)}: Reply REVEAL\n` +
+    '🔙 Reply MENU to return'
+
+  return {
+    verdict_type: 'SUSPICIOUS_REPOST',
+    confidence: originalPoster?.score || 60,
+    requires_payment: true,
+    unlock_price_kobo: env.MULTI_CANDIDATE_UNLOCK_PRICE_KOBO,
+    agents: [originalPoster, userAgent].filter(Boolean),
+    message: body
+  }
+}
+
+// CASE C: nothing earlier in our DB. Either truly first or first to reach us.
+function newListingVerdict({ userAgent }) {
+  const handle = userAgent?.name || 'this agent'
+  return {
+    verdict_type: 'NEW_LISTING',
+    confidence: 0,
+    requires_payment: false,
+    agents: userAgent ? [userAgent] : [],
+    message: appendFooter(
+      '🆕 NEW LISTING\n\n' +
+      "This property hasn't appeared in our database before.\n\n" +
+      `We can't yet verify if ${maskName(handle)} is the original poster — they may simply be the first to reach us.\n\n` +
+      '🛡️ SAFETY:\n' +
+      '✓ Inspect in person, in daylight\n' +
+      '✓ Bring someone with you\n' +
+      '✓ Never pay deposit before meeting landlord\n' +
+      "✓ Verify landlord's identity matches deed\n\n" +
+      "Saved this property's fingerprint. If anyone else posts it, I'll detect them.\n\n" +
+      'Reply REPORT if you confirm this is a scam.',
+      'menu_only'
+    )
+  }
 }
 
 module.exports = {
