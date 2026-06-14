@@ -24,7 +24,14 @@ async function resolveMedia(content) {
 
   try {
     if (content.url && scraper.isSocialUrl(content.url)) {
-      await resolveFromUrl(content.url, out)
+      // Expand short URLs (vt.tiktok.com, fb.watch) BEFORE download + handle
+      // extraction so /@user/video/ID becomes visible to both.
+      const resolvedUrl = await scraper.resolveShortUrl(content.url)
+      if (resolvedUrl && resolvedUrl !== content.url) {
+        out.url = resolvedUrl
+        logger.info({ original: content.url, resolved: resolvedUrl }, 'expanded short url for media pipeline')
+      }
+      await resolveFromUrl(out.url, out)
     }
 
     if (content.images) {

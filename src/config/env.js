@@ -37,6 +37,9 @@ const schema = z.object({
   // Base64-encoded Netscape cookies.txt from a logged-in Instagram session.
   // Without this, yt-dlp cannot download Instagram Reels (anonymous downloads blocked).
   INSTAGRAM_COOKIES_B64: z.string().optional(),
+  // Same pattern for TikTok — short URLs often need an authenticated cookie
+  // jar to bypass the "captcha required" interstitial.
+  TIKTOK_COOKIES_B64: z.string().optional(),
 
   JWT_SECRET: z.string().min(32),
   ADMIN_PASSWORD_SALT: z.string().min(8),

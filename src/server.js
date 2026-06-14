@@ -94,6 +94,9 @@ async function logStartupHealth() {
   if (!env.INSTAGRAM_COOKIES_B64) {
     warnings.push('INSTAGRAM_COOKIES_B64 not set — Instagram Reel downloads will fail (anon downloads blocked).')
   }
+  if (!env.TIKTOK_COOKIES_B64) {
+    warnings.push('TIKTOK_COOKIES_B64 not set — TikTok downloads may fail when the captcha interstitial triggers.')
+  }
 
   // Verify the binaries the media pipeline depends on are actually callable.
   try {

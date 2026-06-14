@@ -16,7 +16,8 @@ const PROGRESS_TIMEOUT_MS = 60000
 const ERROR_TIMEOUT_MS = 120000
 
 async function processSubmission(job) {
-  const { user_phone, message_type, content, message_id, url } = job.data
+  const { user_phone, message_type, content, message_id } = job.data
+  let { url } = job.data
   const user_hash = hashPhone(user_phone)
   const startedAt = Date.now()
 
@@ -41,6 +42,14 @@ async function processSubmission(job) {
   try {
     // 1. Resolve all media (download URLs, WA media, extract frames/audio).
     const resolved = await resolveMedia(content || {})
+
+    // Short URLs (vt.tiktok.com etc.) are expanded inside resolveMedia. Adopt
+    // the canonical form so everything downstream (upsert, url_exact match,
+    // listings.source_url) uses the same key.
+    if (resolved.url && resolved.url !== url) {
+      logger.info({ original: url, resolved: resolved.url }, 'adopting expanded url for downstream')
+      url = resolved.url
+    }
 
     if (timedOut) {
       logger.warn({ message_id, elapsed: Date.now() - startedAt }, 'submission timed out during media resolve')

@@ -14,23 +14,58 @@ const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleW
 
 // One-shot helper: write the base64-decoded cookies.txt to disk on first use
 // and cache the path so every yt-dlp call reuses it.
-let cookiesFilePath = null
-function getCookiesFilePath() {
-  if (cookiesFilePath) return cookiesFilePath
-  if (!env.INSTAGRAM_COOKIES_B64) return null
+const cookieCache = {} // domain → path
+function getCookiesFilePath(forUrl) {
+  const u = (forUrl || '').toLowerCase()
+  let kind, b64
+  if (/tiktok\.com/.test(u)) {
+    kind = 'tiktok'
+    b64 = env.TIKTOK_COOKIES_B64
+  } else {
+    kind = 'instagram'
+    b64 = env.INSTAGRAM_COOKIES_B64
+  }
+  if (!b64) return null
+  if (cookieCache[kind]) return cookieCache[kind]
   try {
-    const p = path.join(os.tmpdir(), 'checkam-ig-cookies.txt')
-    const decoded = Buffer.from(env.INSTAGRAM_COOKIES_B64, 'base64').toString('utf8')
-    if (!decoded.includes('instagram.com')) {
-      logger.warn('INSTAGRAM_COOKIES_B64 decoded content has no instagram.com entries — yt-dlp may still fail')
+    const p = path.join(os.tmpdir(), `checkam-${kind}-cookies.txt`)
+    const decoded = Buffer.from(b64, 'base64').toString('utf8')
+    const expected = kind === 'tiktok' ? 'tiktok.com' : 'instagram.com'
+    if (!decoded.includes(expected)) {
+      logger.warn({ kind, expected }, `${kind.toUpperCase()}_COOKIES_B64 decoded content has no ${expected} entries — yt-dlp may still fail`)
     }
     fs.writeFileSync(p, decoded, { mode: 0o600 })
-    cookiesFilePath = p
-    logger.info({ path: p }, 'instagram cookies file initialised')
+    cookieCache[kind] = p
+    logger.info({ kind, path: p }, `${kind} cookies file initialised`)
     return p
   } catch (err) {
-    logger.error({ err: err.message }, 'failed to write instagram cookies file')
+    logger.error({ err: err.message, kind }, 'failed to write cookies file')
     return null
+  }
+}
+
+// Resolve short / share URLs (vt.tiktok.com, fb.watch, t.co) to their canonical
+// form so the handle regex and yt-dlp both see /@user/video/ID.
+async function resolveShortUrl(url) {
+  if (!url) return url
+  // Only short hosts need resolution; full URLs already canonical.
+  if (!/(vt\.tiktok\.com|fb\.watch|t\.co|bit\.ly|vm\.tiktok\.com)/i.test(url)) return url
+  try {
+    const controller = new AbortController()
+    const t = setTimeout(() => controller.abort(), 10000)
+    const res = await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { 'User-Agent': MOBILE_UA }
+    })
+    clearTimeout(t)
+    const finalUrl = res.url || url
+    logger.info({ from: url, to: finalUrl }, 'resolved short url')
+    return finalUrl
+  } catch (err) {
+    logger.warn({ err: err.message, url }, 'short url resolution failed')
+    return url
   }
 }
 
@@ -73,7 +108,7 @@ async function downloadWithYtdlp(url, tmpDir) {
     '--add-header', 'Accept-Language:en-US,en;q=0.9'
   ]
 
-  const cookies = getCookiesFilePath()
+  const cookies = getCookiesFilePath(url)
   if (cookies) args.push('--cookies', cookies)
 
   try {
@@ -197,9 +232,16 @@ async function scrapeOgImages(url) {
       'discover', 'live', 'embed', 'about', 'help', 'legal', 'home'
     ])
     let handle = null
-    const handleMatch = url.match(/(?:instagram\.com|tiktok\.com\/@|x\.com|twitter\.com)\/([^/?#]+)/i)
-    if (handleMatch && !RESERVED_HANDLES.has(handleMatch[1].toLowerCase())) {
-      handle = handleMatch[1]
+    // tiktok.com/@precious_homes/video/123 — capture handle after the @
+    const tikMatch = url.match(/tiktok\.com\/@([A-Za-z0-9._]+)/i)
+    if (tikMatch && !RESERVED_HANDLES.has(tikMatch[1].toLowerCase())) {
+      handle = tikMatch[1]
+    }
+    if (!handle) {
+      const handleMatch = url.match(/(?:instagram\.com|x\.com|twitter\.com|facebook\.com)\/([^/?#]+)/i)
+      if (handleMatch && !RESERVED_HANDLES.has(handleMatch[1].toLowerCase())) {
+        handle = handleMatch[1]
+      }
     }
     // For reels/posts, pull the real handle from og:title.
     // Instagram format: "Precious_Homes on Instagram: ..." (no @ symbol)
@@ -397,5 +439,6 @@ function cleanTmpDir(dir) {
 module.exports = {
   isSocialUrl, ytdlpAvailable, ffmpegAvailable,
   downloadWithYtdlp, extractFrames, extractAudio,
-  scrapeOgImages, scrapeAccountMetadata, makeTmpDir, cleanTmpDir
+  scrapeOgImages, scrapeAccountMetadata, resolveShortUrl,
+  makeTmpDir, cleanTmpDir
 }
