@@ -10,6 +10,7 @@ const environmental = require('./environmental-clues')
 const posting = require('./posting-metadata')
 const account = require('./account-metadata')
 const network = require('./network-graph')
+const crossPlatform = require('./cross-platform-discovery')
 const logger = require('../../utils/logger')
 
 async function runAll(input = {}) {
@@ -18,10 +19,17 @@ async function runAll(input = {}) {
   // extractors must see both so they actually produce signals on Reels/TikToks.
   const allVisuals = [...(input.images || []), ...(input.videoFrames || [])]
 
+  // Upload audio once; both voice fingerprint and Whisper phone extraction
+  // need a real HTTPS URL.
+  let audioUrl = input.audioUrl || null
+  if (!audioUrl && input.audioBytes) {
+    audioUrl = await voice.uploadAudio(input.audioBytes).catch(() => null)
+  }
+
   const tasks = [
-    ['phone',                phone.extract({ text: input.text, images: input.images, videoFrames: input.videoFrames })],
+    ['phone',                phone.extract({ text: input.text, images: input.images, videoFrames: input.videoFrames, audioUrl })],
     ['image_fingerprint',    image.compute(allVisuals)],
-    ['voice',                voice.compute({ audioUrl: input.audioUrl, audioBytes: input.audioBytes, durationSeconds: input.audioDuration, snr: input.audioSnr })],
+    ['voice',                voice.compute({ audioUrl, audioBytes: input.audioBytes, durationSeconds: input.audioDuration, snr: input.audioSnr })],
     ['audio_fingerprint',    audio.compute({ audioBytes: input.audioBytes, durationSeconds: input.audioDuration })],
     ['writing_style',        writing.analyze(input.text)],
     ['videographer_style',   videographer.analyze({ frames: input.videoFrames, metadata: input.video })],
@@ -38,9 +46,23 @@ async function runAll(input = {}) {
     else out[key] = { signal_type: key, value: null, confidence: 0, error: res.reason?.message }
   })
 
-  const phones = out.phone?.value || []
+  // Cross-platform discovery — fan out across IG/TikTok/X/FB for the same handle.
+  out.cross_platform = await crossPlatform.discover({
+    handle: input.handle,
+    sourcePlatform: input.platform
+  }).catch((err) => ({ signal_type: 'cross_platform', value: null, confidence: 0, error: err.message }))
+
+  // Merge phones discovered in cross-platform bios into the phone signal.
+  const phones = new Set(out.phone?.value || [])
+  for (const p of out.cross_platform?.value?.phones_from_bios || []) phones.add(p)
+  out.phone = {
+    ...out.phone,
+    value: [...phones],
+    confidence: phones.size > 0 ? 100 : out.phone?.confidence || 0
+  }
+
   out.network_graph = await network.extract({
-    phones,
+    phones: [...phones],
     handle: input.handle,
     platform: input.platform
   }).catch((err) => ({ signal_type: 'network_graph', value: null, confidence: 0, error: err.message }))

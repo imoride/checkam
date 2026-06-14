@@ -233,9 +233,14 @@ async function generate({ candidates = [], submission = {}, scammer = null, list
   const banner = await rentalStatusBanner(listingId)
   const top = candidates[0]
 
+  // Master forensic spec thresholds:
+  //   < 30  → NEW_LISTING       (no meaningful overlap)
+  //   30-59 → POSSIBLE_MATCH    (weak signal, warning shown)
+  //   60-94 → LIKELY_MATCH      (multi-candidate reveal)
+  //   ≥ 95  → CONFIRMED_MATCH   (single strong match)
   let verdict
-  if (!top || top.score < 25) verdict = noMatchVerdict()
-  else if (top.score < 50) verdict = weakSignalVerdict()
+  if (!top || top.score < 30) verdict = noMatchVerdict()
+  else if (top.score < 60) verdict = weakSignalVerdict()
   else if (top.score < 95) {
     const enriched = await Promise.all(candidates.slice(0, 3).map(async (c) => {
       const e = await enrichAgent(c.agent_id)

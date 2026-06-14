@@ -55,4 +55,4 @@ async function compute({ audioUrl, audioBytes, durationSeconds, snr } = {}) {
   }
 }
 
-module.exports = { compute }
+module.exports = { compute, uploadAudio }

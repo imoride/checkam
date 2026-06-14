@@ -4,18 +4,21 @@ const supabase = require('../../config/supabase')
 const logger = require('../../utils/logger')
 const { normaliseUrl } = require('./url-normalise')
 
-// Weights from forensic-spec-v3 / api-flows §6.1
+// Weights from CheckAm master forensic logic. Total max = 130 before url_exact.
+// Verdict thresholds: >=95 CONFIRMED, 60-94 LIKELY, 30-59 POSSIBLE, <30 NEW.
 const WEIGHTS = {
-  url_exact: 100,
-  phone: 50,
-  image_fingerprint: 40,
-  voice: 20,
-  videographer_style: 15,
+  url_exact: 100,           // exact same URL re-posted — overrides everything
+  phone: 30,
+  voice: 25,
+  image_fingerprint: 20,
+  audio_fingerprint: 20,
+  handle_exact: 15,
+  videographer_style: 10,
   writing_style: 10,
-  environmental_clues: 5,
+  environmental_clues: 10,
   posting_metadata: 5,
-  account_metadata: 5,
-  network_graph: 5
+  network_graph: 5,
+  account_metadata: 5
 }
 
 // Pure scoring helper used by tests.
@@ -113,6 +116,42 @@ async function networkMatches(map, networkValue) {
   }
 }
 
+// Same handle on multiple submissions — even when the user reposts under
+// a different URL, the agent handle is the strongest cheap signal.
+async function handleExactMatch(map, handle, platform) {
+  if (!handle || handle.startsWith('__url:')) return
+  const { data, error } = await supabase
+    .from('agents')
+    .select('id, primary_platform')
+    .eq('primary_handle', handle)
+    .limit(10)
+  if (error || !data?.length) return
+  for (const row of data) {
+    // Same handle anywhere → 15; cross-platform same handle (powerful) → 25.
+    const points = (platform && row.primary_platform && row.primary_platform !== platform)
+      ? WEIGHTS.handle_exact + 10
+      : WEIGHTS.handle_exact
+    addScore(map, row.id, points, 'handle_exact')
+  }
+}
+
+// Chromaprint hash cross-match — same backing audio reused across listings.
+async function audioFingerprintMatch(map, audioFp) {
+  const key = audioFp?.lookup_key
+  if (!key) return
+  const { data, error } = await supabase
+    .from('forensic_signals')
+    .select('agent_id, value')
+    .eq('signal_type', 'audio_fingerprint')
+    .filter('value->>lookup_key', 'eq', key)
+    .not('agent_id', 'is', null)
+    .limit(20)
+  if (error || !data?.length) return
+  for (const row of data) {
+    addScore(map, row.agent_id, WEIGHTS.audio_fingerprint, 'audio_fingerprint')
+  }
+}
+
 function jaccard(a, b) {
   const A = new Set(a || [])
   const B = new Set(b || [])
@@ -130,19 +169,28 @@ async function findMatches(signals, ctx = {}) {
     phoneMatches(map, signals.phone?.value),
     imageMatches(map, signals.image_fingerprint?.value),
     voiceMatches(map, signals.voice?.value),
+    audioFingerprintMatch(map, signals.audio_fingerprint?.value),
+    handleExactMatch(map, ctx.handle, ctx.platform),
     styleMatches(map, signals.writing_style?.value),
     networkMatches(map, signals.network_graph?.value)
   ]).catch((err) => logger.error({ err: err.message }, 'matching parallel error'))
 
-  // Cap per-agent score at 100 — over-confident additions would bypass the verdict bands.
-  return [...map.entries()]
+  const ranked = [...map.entries()]
     .map(([agent_id, v]) => ({
       agent_id,
-      score: Math.min(100, v.score),
+      score: Math.min(130, v.score),  // Max possible without url_exact
       matching_signals: v.matching_signals
     }))
     .sort((a, b) => b.score - a.score)
     .slice(0, 10)
+
+  logger.info({
+    candidates: ranked.length,
+    top_score: ranked[0]?.score || 0,
+    top_signals: ranked[0]?.matching_signals || {}
+  }, 'candidate finder ranked')
+
+  return ranked
 }
 
 module.exports = { findMatches, WEIGHTS, addScore, jaccard }

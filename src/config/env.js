@@ -32,6 +32,7 @@ const schema = z.object({
   VOICE_PROVIDER: z.enum(['replicate', 'speechbrain', 'modal']).default('replicate'),
   REPLICATE_API_TOKEN: z.string().optional(),
   REPLICATE_VOICE_MODEL: z.string().optional(),
+  REPLICATE_WHISPER_MODEL: z.string().optional(),
 
   // Base64-encoded Netscape cookies.txt from a logged-in Instagram session.
   // Without this, yt-dlp cannot download Instagram Reels (anonymous downloads blocked).

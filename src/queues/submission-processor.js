@@ -100,7 +100,11 @@ async function processSubmission(job) {
     })
 
     // 5. Standard candidate matching.
-    const candidates = scammer ? [] : await findMatches(signals, { url })
+    const candidates = scammer ? [] : await findMatches(signals, {
+      url,
+      handle: resolved.handle,
+      platform: resolved.platform
+    })
 
     // 6. Verdict.
     const submission = { price: content?.price }
