@@ -3,6 +3,7 @@
 const supabase = require('../../config/supabase')
 const env = require('../../config/env')
 const { appendFooter } = require('../messaging/navigation')
+const { findEarliestPoster } = require('./earliest-poster')
 const {
   maskName, maskPhone, platformsLine, NAIRA, NAIRA_DIRECT, relativeDate
 } = require('../messaging/formatter')
@@ -233,7 +234,7 @@ function revealMessage(agents) {
 //   A) user IS the original poster      → VERIFIED_ORIGINAL
 //   B) user is a RE-POSTER (later)       → SUSPICIOUS_REPOST
 //   C) no meaningful candidate match     → NEW_LISTING
-async function generate({ candidates = [], submission = {}, scammer = null, listingId = null, userAgentId = null } = {}) {
+async function generate({ candidates = [], submission = {}, scammer = null, listingId = null, userAgentId = null, signals = null, url = null } = {}) {
   if (scammer?.is_scammer) return knownScammerVerdict(scammer)
 
   const banner = await rentalStatusBanner(listingId)
@@ -241,15 +242,52 @@ async function generate({ candidates = [], submission = {}, scammer = null, list
   // Enrich the USER's agent (always — we need to display who they submitted)
   const userAgent = userAgentId ? await enrichAgent(userAgentId) : null
 
-  // Filter out the user's own agent from candidate list when scoring
-  // (the urlExactMatch may have included them).
+  // PROPERTY-LEVEL earliest-poster lookup. Compares THIS property's
+  // fingerprints (image pHash, voice, audio, URL) against all prior submissions
+  // to find the agent whose fingerprint timestamp predates the user's.
+  // Excludes the user themselves so they don't get flagged as their own repost.
+  let propertyOriginal = null
+  if (signals) {
+    try {
+      const result = await findEarliestPoster({ url, signals, excludeAgentId: userAgentId })
+      propertyOriginal = result.earliest
+    } catch (err) {
+      // Non-fatal — fall back to agent-level comparison below.
+      const logger = require('../../utils/logger')
+      logger.warn({ err: err.message }, 'earliest-poster lookup threw; using agent-level fallback')
+    }
+  }
+
+  let verdict
+
+  // PRIMARY DECISION: property-level original poster, if we found one earlier
+  // than the user's submission on the SAME property fingerprint.
+  if (propertyOriginal) {
+    const enrichedOriginal = await enrichAgent(propertyOriginal.agent_id)
+    if (enrichedOriginal) {
+      verdict = suspiciousRepostVerdict({
+        userAgent,
+        originalPoster: {
+          ...enrichedOriginal,
+          // Override first_seen with the property-specific timestamp.
+          first_seen: propertyOriginal.observed_at,
+          first_seen_source: 'property_fingerprint',
+          match_signal: propertyOriginal.signal
+        },
+        submission
+      })
+      if (banner) verdict.message = banner + verdict.message
+      return verdict
+    }
+  }
+
+  // SECONDARY: no property-level earlier poster found. Use agent-level
+  // forensic match (top external candidate from candidate-finder) as a weaker
+  // signal — they MAY be the original even if we can't tie them to this exact
+  // property fingerprint yet.
   const externalCandidates = candidates.filter((c) => c.agent_id !== userAgentId)
   const topExternal = externalCandidates[0]
 
-  let verdict
-  // CASE C: no real forensic overlap with anyone else.
-  // BUT if the user is an established agent (has prior listings beyond this one),
-  // they are the verified original poster of their own content.
   if (!topExternal || topExternal.score < 30) {
     if (userAgent && userAgent.listings_count > 1) {
       verdict = verifiedOriginalVerdict({ userAgent, submission })
@@ -257,13 +295,11 @@ async function generate({ candidates = [], submission = {}, scammer = null, list
       verdict = newListingVerdict({ userAgent, submission })
     }
   } else {
-    // Decide A vs B by comparing first_seen_at
     const enrichedTop = { ...topExternal, ...(await enrichAgent(topExternal.agent_id) || {}) }
     const userFirst = userAgent?.first_seen ? new Date(userAgent.first_seen).getTime() : Infinity
     const otherFirst = enrichedTop.first_seen ? new Date(enrichedTop.first_seen).getTime() : Infinity
 
     if (userFirst <= otherFirst) {
-      // User posted at or before the matched candidate.
       verdict = verifiedOriginalVerdict({ userAgent, submission })
     } else {
       verdict = suspiciousRepostVerdict({ userAgent, originalPoster: enrichedTop, submission })

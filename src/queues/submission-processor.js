@@ -148,7 +148,9 @@ async function processSubmission(job) {
       submission,
       scammer,
       listingId: upsertedListingId || signals.posting_metadata?.value?.listing_id || null,
-      userAgentId: upsertedAgentId
+      userAgentId: upsertedAgentId,
+      signals,
+      url
     })
     if (statusWarning) verdict.message = statusWarning + verdict.message
 
