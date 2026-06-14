@@ -79,7 +79,7 @@ async function runAll(input = {}) {
   // Per-extractor summary so the dashboard's "0 image fingerprints" mystery
   // can be diagnosed from Render logs without re-running anything.
   logger.info({
-    phones_found: phones.length,
+    phones_found: phones.size,
     image_fps: (out.image_fingerprint?.value || []).length,
     voice_dim: Array.isArray(out.voice?.value) ? out.voice.value.length : 0,
     voice_note: out.voice?.note || out.voice?.error || null,

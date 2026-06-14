@@ -260,6 +260,7 @@ async function persistSignals(submission_id, signals, ctx = {}) {
     if (s?.value) {
       tasks.push(supabase.from('forensic_signals').insert({
         submission_id,
+        agent_id,                  // REQUIRED for audio_fingerprint cross-match
         signal_type: key,
         value: s.value,
         confidence: s.confidence
