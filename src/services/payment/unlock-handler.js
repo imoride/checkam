@@ -24,6 +24,10 @@ async function revealSubmission({ submission_id, reference, user_phone, amount_k
     return false
   }
 
+  const naira = `₦${Math.round((amount_kobo || 0) / 100).toLocaleString('en-NG')}`
+  await wa.safeSend(wa.sendText, user_phone,
+    `✅ PAYMENT CONFIRMED\n\nThank you. ${naira} received. Sending you the full details now...`)
+
   const agents = await resolveRevealedAgents(submission)
   await wa.safeSend(wa.sendText, user_phone, revealMessage(agents))
 

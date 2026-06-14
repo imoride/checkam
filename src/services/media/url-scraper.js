@@ -168,11 +168,17 @@ async function scrapeOgImages(url) {
     if (handleMatch && !RESERVED_HANDLES.has(handleMatch[1].toLowerCase())) {
       handle = handleMatch[1]
     }
-    // For Instagram reels/posts, try to pull the real handle from og:title (format: "Name (@handle) ...").
+    // For reels/posts, pull the real handle from og:title.
+    // Instagram format: "Precious_Homes on Instagram: ..." (no @ symbol)
+    // TikTok / X format: "Name (@handle) on TikTok | ..."
     if (!handle) {
       const ogTitle = html.match(/property="og:title"\s+content="([^"]+)"/i)?.[1] || ''
-      const fromTitle = ogTitle.match(/@([A-Za-z0-9._]+)/)
-      if (fromTitle) handle = fromTitle[1]
+      const withAt = ogTitle.match(/@([A-Za-z0-9._]+)/)
+      if (withAt) handle = withAt[1]
+      else {
+        const instaTitle = ogTitle.match(/^([A-Za-z0-9._]+)\s+on\s+(?:Instagram|Facebook|TikTok|X|Twitter)/i)
+        if (instaTitle) handle = instaTitle[1]
+      }
     }
 
     let platform = null
