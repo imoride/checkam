@@ -5,6 +5,7 @@ const env = require('../../config/env')
 const { appendFooter } = require('../messaging/navigation')
 const { findEarliestPoster } = require('./earliest-poster')
 const { findLinkedAgents } = require('./identity-linker')
+const { tier: trustTier } = require('../trust/trust-score')
 const {
   maskName, maskPhone, platformsLine, PLATFORM_LABELS, NAIRA, NAIRA_DIRECT, relativeDate
 } = require('../messaging/formatter')
@@ -234,10 +235,14 @@ function revealMessage(agents) {
   }
   const lines = agents.map((a, i) => {
     const phones = (a.phones || []).join(', ') || '—'
+    const tierObj = Number.isFinite(a.trust_score) ? trustTier(a.trust_score) : null
+    const trustText = tierObj
+      ? `${a.trust_score}/100 ${tierObj.emoji} ${tierObj.label}`
+      : 'n/a'
     return `${i + 1}. ${a.name}\n` +
       `   📞 ${phones}\n` +
       `   📍 Found on: ${platformsLine(a.platforms)}\n` +
-      `   🛡️ Trust score: ${a.trust_score ?? 'n/a'}` +
+      `   🛡️ Trust score: ${trustText}` +
       (a.first_price ? `\n   💰 Original price: ${NAIRA_DIRECT(a.first_price)}` : '') +
       (a.first_seen ? `\n   📅 First seen: ${relativeDate(a.first_seen)}` : '')
   }).join('\n\n')
@@ -383,14 +388,20 @@ function verifiedOriginalVerdict({ userAgent, submission }) {
   const phone = userAgent?.phones?.[0] || '—'
   const price = submission?.price ? NAIRA_DIRECT(submission.price) : 'not detected'
 
+  const score = Number.isFinite(userAgent?.trust_score) ? userAgent.trust_score : null
+  const trustLine = score != null
+    ? `🛡️ Trust score: ${score}/100 — ${trustTier(score).emoji} ${trustTier(score).label}\n`
+    : ''
+
   const body =
     '✅ VERIFIED ORIGINAL POSTER\n\n' +
     `${handleLine}\n\n` +
     `📅 First seen ${firstSeenLabel}: ${firstSeen}\n` +
     `💰 Posted price: ${price}\n` +
     `📍 Found on: ${platforms}\n` +
-    `📞 Phone (from bio): ${maskPhone(phone)}\n\n` +
-    '✅ Safer to proceed — but still verify in person.\n\n' +
+    `📞 Phone (from bio): ${maskPhone(phone)}\n` +
+    trustLine +
+    '\n✅ Safer to proceed — but still verify in person.\n\n' +
     '🛡️ SAFETY:\n' +
     '✓ Inspect in daylight\n' +
     '✓ Bring someone with you\n' +
@@ -536,14 +547,27 @@ function verifiedCrossPlatformVerdict({ userAgent, linkedAgents = [], linkEviden
   const firstSeenLabel = userAgent?.first_seen_source === 'platform' ? 'on platform' : 'on CheckAm'
   const price = submission?.price ? NAIRA_DIRECT(submission.price) : 'not detected'
 
+  // Aggregate trust score = min(all linked agents). If ALL linked agents are
+  // >=90 the verdict gets a "fully verified" stamp.
+  const allTrusts = uniqueAgents.map((a) => a.trust_score).filter(Number.isFinite)
+  const minTrust = allTrusts.length ? Math.min(...allTrusts) : null
+  const trustLine = minTrust != null
+    ? `🛡️ Trust score: ${minTrust}/100 — ${trustTier(minTrust).emoji} ${trustTier(minTrust).label}\n`
+    : ''
+  const fullyStamp = minTrust != null && minTrust >= 90
+    ? '\n✅ Verified across all linked platforms.\n'
+    : ''
+
   const body =
     '✅ VERIFIED — SAME AGENT ACROSS PLATFORMS\n\n' +
     'This operator is active on multiple platforms with matching contacts:\n' +
     bullets + '\n\n' +
     proofLine + '\n' +
     `📅 First seen ${firstSeenLabel}: ${firstSeen}\n` +
-    `💰 Posted price: ${price}\n\n` +
-    '✓ This is a normal multi-platform operator, not a re-poster.\n' +
+    `💰 Posted price: ${price}\n` +
+    trustLine +
+    fullyStamp +
+    '\n✓ This is a normal multi-platform operator, not a re-poster.\n' +
     '✓ Safer to proceed — but still verify in person.\n\n' +
     '🛡️ SAFETY:\n' +
     '✓ Inspect in daylight\n' +

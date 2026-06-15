@@ -8,6 +8,8 @@ const scammerCheck = require('../services/matching/scammer-check')
 const rentalStatusCheck = require('../services/matching/rental-status-check')
 const { findMatches } = require('../services/matching/candidate-finder')
 const { upsertAgentAndListing } = require('../services/matching/upsert-listing')
+const { findLinkedAgents } = require('../services/matching/identity-linker')
+const { computeAndPersist: computeTrustScore } = require('../services/trust/trust-score')
 const { generate } = require('../services/matching/verdict-generator')
 const { resolveMedia } = require('../services/media/pipeline')
 const wa = require('../services/messaging/whatsapp-send')
@@ -140,6 +142,23 @@ async function processSubmission(job) {
       handle: resolved.handle,
       platform: resolved.platform
     })
+
+    // 5b. Run identity linker ONCE so trust-score and verdict both reuse it.
+    let linkage = { linkedAgents: [], hasScammerLink: false, scammerEvidence: null }
+    if (upsertedAgentId) {
+      try {
+        linkage = await findLinkedAgents({ userAgentId: upsertedAgentId, signals, candidates })
+      } catch (err) {
+        logger.warn({ err: err.message }, 'identity linker threw in submission-processor')
+      }
+    }
+
+    // 5c. Compute + persist trust score so enrichAgent (called by verdict) reads
+    //     the updated value. Cheap query — single SELECT against agents/listings/phones.
+    if (upsertedAgentId) {
+      await computeTrustScore({ agent_id: upsertedAgentId, signals, scammer, linkage })
+        .catch((err) => logger.warn({ err: err.message }, 'trust score computation failed'))
+    }
 
     // 6. Verdict.
     const submission = { price: signals.price?.value?.value_naira || content?.price }
