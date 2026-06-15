@@ -22,12 +22,19 @@ test('addScore ignores null agent_id', () => {
   assert.equal(m.size, 0)
 })
 
-test('weight contract matches spec v3', () => {
-  assert.equal(WEIGHTS.phone, 50)
-  assert.equal(WEIGHTS.image_fingerprint, 40)
-  assert.equal(WEIGHTS.voice, 20)
-  assert.equal(WEIGHTS.videographer_style, 15)
+test('weight contract matches CheckAm master forensic logic', () => {
+  // Master-spec weights (set in commit 25 "align match weights").
+  assert.equal(WEIGHTS.url_exact, 100)
+  assert.equal(WEIGHTS.phone, 30)
+  assert.equal(WEIGHTS.voice, 25)
+  assert.equal(WEIGHTS.image_fingerprint, 20)
+  assert.equal(WEIGHTS.audio_fingerprint, 20)
+  assert.equal(WEIGHTS.handle_exact, 15)
+  assert.equal(WEIGHTS.videographer_style, 10)
   assert.equal(WEIGHTS.writing_style, 10)
+  assert.equal(WEIGHTS.environmental_clues, 10)
+  assert.equal(WEIGHTS.posting_metadata, 5)
+  assert.equal(WEIGHTS.network_graph, 5)
 })
 
 test('jaccard returns 1 for identical sets', () => {
