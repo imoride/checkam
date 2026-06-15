@@ -20,6 +20,14 @@ async function extract({ phones = [], handle, platform } = {}) {
     }
   }
 
+  // When nothing matches, return null + confidence 0 so we don't contaminate
+  // every verdict with a weak-positive 30. The candidate-finder's matcher will
+  // short-circuit on an empty matched_agent_ids array, but persistSignals will
+  // also skip storing the noise row.
+  if (matched_agents.size === 0) {
+    return { signal_type: 'network_graph', value: null, confidence: 0 }
+  }
+
   const value = {
     matched_agent_ids: [...matched_agents],
     queried_phones: phones.length,
@@ -30,7 +38,7 @@ async function extract({ phones = [], handle, platform } = {}) {
   return {
     signal_type: 'network_graph',
     value,
-    confidence: matched_agents.size > 0 ? 70 : 30
+    confidence: 70
   }
 }
 

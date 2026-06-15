@@ -9,19 +9,43 @@ const supabase = require('../../config/supabase')
 const logger = require('../../utils/logger')
 const { normaliseUrl } = require('./url-normalise')
 
-async function upsertAgentAndListing({ handle, platform, url, text, price, postedAt }) {
+function syntheticMediaKey(signals) {
+  // Prefer image pHash (cheap, stable for re-encodes). Fall back to audio
+  // chromaprint lookup_key for video-only forwards with no extractable image.
+  const phash = signals?.image_fingerprint?.value?.[0]?.phash
+  if (phash) return { handle: `__media:${phash}`, source: 'image_phash' }
+  const lookupKey = signals?.audio_fingerprint?.value?.lookup_key
+  if (lookupKey) return { handle: `__media:audio:${lookupKey}`, source: 'audio_chromaprint' }
+  return null
+}
+
+async function upsertAgentAndListing({ handle, platform, url, text, price, postedAt, signals = null }) {
   let agent_id = null
   let listing_id = null
   const normalisedUrl = normaliseUrl(url)
 
-  // FALLBACK: if no real handle could be extracted, synthesise one from the
-  // normalised URL so the listing still has an agent for matching. A future
-  // submission discovering the real handle can be reconciled by an admin.
+  // FALLBACK 1: no real handle but URL is available → __url:<url> placeholder.
+  // FALLBACK 2: no real handle AND no URL but signals carry an image pHash
+  //             or audio chromaprint → __media:<fingerprint> placeholder.
+  //             This is what makes forwarded-image and forwarded-video
+  //             re-submissions match each other.
   let effectiveHandle = handle
   let effectivePlatform = platform || (normalisedUrl ? detectPlatform(normalisedUrl) : null)
+  let syntheticUrlForListing = normalisedUrl
   if (!effectiveHandle && normalisedUrl) {
     effectiveHandle = `__url:${normalisedUrl}`.slice(0, 250)
     effectivePlatform = effectivePlatform || 'unknown'
+  } else if (!effectiveHandle && !normalisedUrl) {
+    const media = syntheticMediaKey(signals)
+    if (media) {
+      effectiveHandle = media.handle.slice(0, 250)
+      effectivePlatform = 'whatsapp_forward'
+      // Use the synthetic handle as the listings.source_url so url-exact match
+      // on re-submit (same forwarded media) reuses the same listing row.
+      syntheticUrlForListing = effectiveHandle
+      logger.info({ source: media.source, handle: effectiveHandle.slice(0, 60) },
+        'synthesised __media: agent for forwarded submission')
+    }
   }
 
   if (effectiveHandle && effectivePlatform) {
@@ -53,15 +77,15 @@ async function upsertAgentAndListing({ handle, platform, url, text, price, poste
     }
   }
 
-  if (normalisedUrl) {
+  if (syntheticUrlForListing) {
     try {
       const { data, error } = await supabase
         .from('listings')
         .upsert(
           {
-            source_url: normalisedUrl,
+            source_url: syntheticUrlForListing,
             agent_id,
-            source_platform: platform || null,
+            source_platform: platform || effectivePlatform || null,
             raw_text: text ? text.slice(0, 2000) : null,
             price_naira: price || null,
             // first_seen_at = true post date from the platform when we have it;
@@ -76,7 +100,7 @@ async function upsertAgentAndListing({ handle, platform, url, text, price, poste
         .select('id, agent_id')
         .single()
       if (error) {
-        logger.warn({ err: error.message, url: normalisedUrl }, 'listing upsert failed')
+        logger.warn({ err: error.message, url: syntheticUrlForListing }, 'listing upsert failed')
       } else {
         listing_id = data?.id || null
         if (!agent_id && data?.agent_id) agent_id = data.agent_id

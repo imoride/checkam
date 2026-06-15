@@ -158,7 +158,101 @@ function jaccard(a, b) {
   if (!A.size && !B.size) return 0
   let inter = 0
   for (const v of A) if (B.has(v)) inter++
-  return inter / (A.size + B.size - inter)
+  const union = A.size + B.size - inter
+  return union > 0 ? inter / union : 0
+}
+
+// Camera-style fingerprint — distinctive_techniques + room_sequence tokens
+// hashed to a set, then Jaccard against every other videographer style row.
+// Scammers often reuse the same camera/lighting setup across listings.
+async function videographerMatches(map, value) {
+  const ai = value?.ai_analysis
+  if (!ai) return
+  const tokens = [
+    ...(ai.distinctive_techniques || []),
+    ...(ai.room_sequence || []),
+    ai.camera_movement, ai.framing, ai.panning_style
+  ].filter(Boolean).map((t) => String(t).toLowerCase())
+  if (tokens.length < 3) return  // Not enough signal to compare confidently.
+
+  const { data, error } = await supabase
+    .from('videographer_styles')
+    .select('agent_id, ai_analysis')
+    .not('agent_id', 'is', null)
+    .limit(500)
+  if (error || !data) return
+  for (const row of data) {
+    let parsed = row.ai_analysis
+    if (typeof parsed === 'string') {
+      try { parsed = JSON.parse(parsed) } catch { continue }
+    }
+    const rowAi = parsed?.ai_analysis || parsed
+    const rowTokens = [
+      ...(rowAi?.distinctive_techniques || []),
+      ...(rowAi?.room_sequence || []),
+      rowAi?.camera_movement, rowAi?.framing, rowAi?.panning_style
+    ].filter(Boolean).map((t) => String(t).toLowerCase())
+    const sim = jaccard(tokens, rowTokens)
+    if (sim >= 0.4) {
+      addScore(map, row.agent_id, Math.round(WEIGHTS.videographer_style * sim), 'videographer_style')
+    }
+  }
+}
+
+// Environmental clues — same gate / fence / landmark across "different" properties.
+// Caught visually by Claude Vision earlier; here we Jaccard the resulting tag sets.
+async function environmentalMatches(map, value) {
+  if (!value) return
+  const tokens = [
+    ...(value.visible_signage || []),
+    ...(value.distinctive_landmarks || []),
+    ...(value.house_color_palette || []),
+    value.fence_or_gate_style, value.roof_type
+  ].filter(Boolean).map((t) => String(t).toLowerCase())
+  if (tokens.length < 3) return
+
+  const { data, error } = await supabase
+    .from('forensic_signals')
+    .select('agent_id, value')
+    .eq('signal_type', 'environmental_clues')
+    .not('agent_id', 'is', null)
+    .limit(500)
+  if (error || !data) return
+  for (const row of data) {
+    const rowVal = row.value || {}
+    const rowTokens = [
+      ...(rowVal.visible_signage || []),
+      ...(rowVal.distinctive_landmarks || []),
+      ...(rowVal.house_color_palette || []),
+      rowVal.fence_or_gate_style, rowVal.roof_type
+    ].filter(Boolean).map((t) => String(t).toLowerCase())
+    const sim = jaccard(tokens, rowTokens)
+    if (sim >= 0.4) {
+      addScore(map, row.agent_id, Math.round(WEIGHTS.environmental_clues * sim), 'environmental_clues')
+    }
+  }
+}
+
+// Posting-time pattern — same hour-of-day AND day-of-week as a prior agent.
+// Scammers tend to schedule posts in narrow time windows.
+async function postingMetadataMatches(map, value) {
+  const window = value?.posting_window
+  if (!window || window.hour == null || window.dow == null) return
+
+  const { data, error } = await supabase
+    .from('forensic_signals')
+    .select('agent_id, value')
+    .eq('signal_type', 'posting_metadata')
+    .not('agent_id', 'is', null)
+    .limit(500)
+  if (error || !data) return
+  for (const row of data) {
+    const rowWindow = row.value?.posting_window
+    if (!rowWindow) continue
+    if (rowWindow.hour === window.hour && rowWindow.dow === window.dow) {
+      addScore(map, row.agent_id, WEIGHTS.posting_metadata, 'posting_metadata')
+    }
+  }
 }
 
 async function findMatches(signals, ctx = {}) {
@@ -172,7 +266,10 @@ async function findMatches(signals, ctx = {}) {
     audioFingerprintMatch(map, signals.audio_fingerprint?.value),
     handleExactMatch(map, ctx.handle, ctx.platform),
     styleMatches(map, signals.writing_style?.value),
-    networkMatches(map, signals.network_graph?.value)
+    networkMatches(map, signals.network_graph?.value),
+    videographerMatches(map, signals.videographer_style?.value),
+    environmentalMatches(map, signals.environmental_clues?.value),
+    postingMetadataMatches(map, signals.posting_metadata?.value)
   ]).catch((err) => logger.error({ err: err.message }, 'matching parallel error'))
 
   const ranked = [...map.entries()]

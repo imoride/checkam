@@ -91,7 +91,8 @@ async function processSubmission(job) {
       url,
       text: resolved.text,
       price: content?.price,
-      postedAt: resolved.postedAt
+      postedAt: resolved.postedAt,
+      signals  // enables __media: synthesis for forwarded media with no URL
     })
     logger.info({
       submission_id_pending: true,
