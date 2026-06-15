@@ -249,28 +249,70 @@ async function scrapeOgImages(url) {
       'discover', 'live', 'embed', 'about', 'help', 'legal', 'home'
     ])
     let handle = null
+    const extractionAttempts = []
+
     // tiktok.com/@precious_homes/video/123 — capture handle after the @
     const tikMatch = url.match(/tiktok\.com\/@([A-Za-z0-9._]+)/i)
     if (tikMatch && !RESERVED_HANDLES.has(tikMatch[1].toLowerCase())) {
       handle = tikMatch[1]
+      extractionAttempts.push({ source: 'tiktok_path_at', hit: handle })
+    } else if (tikMatch) {
+      extractionAttempts.push({ source: 'tiktok_path_at', skipped_reserved: tikMatch[1] })
     }
+
     if (!handle) {
       const handleMatch = url.match(/(?:instagram\.com|x\.com|twitter\.com|facebook\.com)\/([^/?#]+)/i)
       if (handleMatch && !RESERVED_HANDLES.has(handleMatch[1].toLowerCase())) {
         handle = handleMatch[1]
+        extractionAttempts.push({ source: 'url_path', hit: handle })
+      } else if (handleMatch) {
+        extractionAttempts.push({ source: 'url_path', skipped_reserved: handleMatch[1] })
       }
     }
-    // For reels/posts, pull the real handle from og:title.
-    // Instagram format: "Precious_Homes on Instagram: ..." (no @ symbol)
-    // TikTok / X format: "Name (@handle) on TikTok | ..."
-    if (!handle) {
-      const ogTitle = html.match(/property="og:title"\s+content="([^"]+)"/i)?.[1] || ''
-      const withAt = ogTitle.match(/@([A-Za-z0-9._]+)/)
-      if (withAt) handle = withAt[1]
-      else {
-        const instaTitle = ogTitle.match(/^([A-Za-z0-9._]+)\s+on\s+(?:Instagram|Facebook|TikTok|X|Twitter)/i)
-        if (instaTitle) handle = instaTitle[1]
+
+    // For IG / TikTok / X reels and posts the handle isn't in the path.
+    // Pull it from og:title, then fall back to alt:author / JSON blobs.
+    const ogTitleStr = html.match(/property="og:title"\s+content="([^"]+)"/i)?.[1] || ''
+    if (!handle && ogTitleStr) {
+      const withAt = ogTitleStr.match(/@([A-Za-z0-9._]+)/)
+      if (withAt) {
+        handle = withAt[1]
+        extractionAttempts.push({ source: 'og_title_at', hit: handle })
+      } else {
+        const xOnFormat = ogTitleStr.match(/^([A-Za-z0-9._]+)\s+on\s+(?:Instagram|Facebook|TikTok|X|Twitter)/i)
+        if (xOnFormat) {
+          handle = xOnFormat[1]
+          extractionAttempts.push({ source: 'og_title_x_on_y', hit: handle })
+        }
       }
+    }
+    // IG-specific JSON blob fallback. Look for "username":"..." in any inline JSON.
+    if (!handle && /instagram\.com/i.test(url)) {
+      const igUserMatch = html.match(/"username"\s*:\s*"([A-Za-z0-9._]+)"/)
+      if (igUserMatch) {
+        handle = igUserMatch[1]
+        extractionAttempts.push({ source: 'ig_json_username', hit: handle })
+      } else {
+        const ownerMatch = html.match(/"owner"\s*:\s*\{\s*"username"\s*:\s*"([A-Za-z0-9._]+)"/)
+        if (ownerMatch) {
+          handle = ownerMatch[1]
+          extractionAttempts.push({ source: 'ig_json_owner', hit: handle })
+        }
+      }
+    }
+
+    if (!handle) {
+      const ogTitleSnippet = ogTitleStr.slice(0, 200)
+      const htmlSnippet = html.slice(0, 400).replace(/\s+/g, ' ')
+      logger.warn({
+        url,
+        platform_hint: /instagram/i.test(url) ? 'instagram' : /tiktok/i.test(url) ? 'tiktok' : 'other',
+        attempts: extractionAttempts,
+        og_title: ogTitleSnippet,
+        html_snippet: htmlSnippet
+      }, 'HANDLE EXTRACTION FAILED — no handle source matched')
+    } else {
+      logger.info({ url, handle, via: extractionAttempts.at(-1)?.source }, 'handle extracted')
     }
 
     let platform = null

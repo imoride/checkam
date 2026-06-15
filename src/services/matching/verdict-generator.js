@@ -15,16 +15,41 @@ async function enrichAgent(agent_id) {
   const [{ data: agent }, { data: phones }, { data: listings }] = await Promise.all([
     supabase.from('agents').select('display_name, primary_handle, primary_platform, status, trust_score, first_seen_at').eq('id', agent_id).single(),
     supabase.from('agent_phones').select('phone_e164').eq('agent_id', agent_id).order('first_seen_at', { ascending: true }),
-    supabase.from('listings').select('source_platform, first_seen_at, price_naira').eq('agent_id', agent_id).order('first_seen_at', { ascending: true })
+    supabase.from('listings').select('source_platform, first_seen_at, created_at, price_naira').eq('agent_id', agent_id).order('first_seen_at', { ascending: true })
   ])
   const first = listings?.[0] || {}
+
+  // BUG 1: detect placeholder agents whose primary_handle is "__url:..." or whose
+  // display_name follows the "{platform}: unverified" fallback. Never let the
+  // verdict copy mask one of these — they leak as "ins*** u***" etc.
+  const isPlaceholder =
+    !!agent?.primary_handle?.startsWith('__url:') ||
+    !!agent?.display_name?.toLowerCase()?.endsWith(': unverified')
+
+  // BUG 2: distinguish a platform-supplied first_seen_at from the DB default
+  // (which equals created_at). If the two timestamps differ by more than 5
+  // seconds, the value came from the JSON-blob postedAt and is the REAL post
+  // date. Otherwise it's just when CheckAm first observed the listing.
+  let first_seen_source = 'checkam'
+  if (first.first_seen_at && first.created_at) {
+    const fs = new Date(first.first_seen_at).getTime()
+    const cr = new Date(first.created_at).getTime()
+    if (Number.isFinite(fs) && Number.isFinite(cr) && Math.abs(fs - cr) > 5000) {
+      first_seen_source = 'platform'
+    }
+  }
+
   return {
     agent_id,
-    name: agent?.display_name || agent?.primary_handle || 'Unnamed agent',
-    primary_handle: agent?.primary_handle,
+    // When the agent is a placeholder we keep name=null so the verdict copy
+    // can show a generic "source handle could not be verified" line.
+    name: isPlaceholder ? null : (agent?.display_name || agent?.primary_handle || 'Unnamed agent'),
+    primary_handle: isPlaceholder ? null : agent?.primary_handle,
+    is_placeholder: isPlaceholder,
     phones: (phones || []).map((p) => p.phone_e164),
     platforms: [...new Set((listings || []).map((l) => l.source_platform).filter(Boolean))],
     first_seen: first.first_seen_at || agent?.first_seen_at,
+    first_seen_source,
     first_price: first.price_naira,
     listings_count: listings?.length || 0,
     trust_score: agent?.trust_score,
@@ -312,7 +337,11 @@ async function generate({ candidates = [], submission = {}, scammer = null, list
 
 // CASE A: user-submitted agent is the original or earliest poster.
 function verifiedOriginalVerdict({ userAgent, submission }) {
-  const handle = userAgent?.name || userAgent?.primary_handle || 'this agent'
+  const isPlaceholder = !userAgent || userAgent.is_placeholder
+  const handleLine = isPlaceholder
+    ? 'source handle could not be verified'
+    : `This agent (${maskName(userAgent.name)}) is the FIRST to post this property.`
+
   const firstSeen = userAgent?.first_seen ? relativeDate(userAgent.first_seen) : 'today'
   const firstSeenLabel = userAgent?.first_seen_source === 'platform' ? 'on platform' : 'on CheckAm'
   const platforms = userAgent?.platforms?.length ? platformsLine(userAgent.platforms) : 'this platform'
@@ -321,7 +350,7 @@ function verifiedOriginalVerdict({ userAgent, submission }) {
 
   const body =
     '✅ VERIFIED ORIGINAL POSTER\n\n' +
-    `This agent (${handle}) is the FIRST to post this property.\n\n` +
+    `${handleLine}\n\n` +
     `📅 First seen ${firstSeenLabel}: ${firstSeen}\n` +
     `💰 Posted price: ${price}\n` +
     `📍 Found on: ${platforms}\n` +
@@ -347,8 +376,11 @@ function verifiedOriginalVerdict({ userAgent, submission }) {
 
 // CASE B: user-submitted agent posted AFTER somebody else — likely re-poster.
 function suspiciousRepostVerdict({ userAgent, originalPoster, submission }) {
-  const userHandle = userAgent?.name || 'this agent'
-  const origHandle = originalPoster?.name || 'another agent'
+  const userHandle = userAgent?.is_placeholder ? 'an unverified source' : (userAgent?.name || 'this agent')
+  const origHandle = originalPoster?.is_placeholder ? 'an earlier unverified source' : (originalPoster?.name || 'another agent')
+  const userFirstLabel = userAgent?.first_seen_source === 'platform' ? 'on platform' : 'on CheckAm'
+  const origFirstLabel = originalPoster?.first_seen_source === 'platform' ? 'on platform'
+    : (originalPoster?.first_seen_source === 'property_fingerprint' ? 'in our records' : 'on CheckAm')
   const userFirst = userAgent?.first_seen ? relativeDate(userAgent.first_seen) : 'recently'
   const origFirst = originalPoster?.first_seen ? relativeDate(originalPoster.first_seen) : 'earlier'
   const origPrice = originalPoster?.first_price ? NAIRA_DIRECT(originalPoster.first_price) : 'unknown'
@@ -357,19 +389,24 @@ function suspiciousRepostVerdict({ userAgent, originalPoster, submission }) {
     ? submission.price - originalPoster.first_price
     : null
 
+  // Mask only real handles. Placeholder labels are already generic — never
+  // run them through maskName or they leak as "ins*** u***".
+  const userTag = userAgent?.is_placeholder ? userHandle : maskName(userHandle)
+  const origTag = originalPoster?.is_placeholder ? origHandle : maskName(origHandle)
+
   let body =
     '⚠️ SUSPICIOUS — RE-POSTED LISTING\n\n' +
-    `You're looking at: ${maskName(userHandle)}\n` +
-    `But original poster was: ${maskName(origHandle)}\n\n` +
-    `📅 They posted first: ${origFirst}\n` +
-    `📅 ${maskName(userHandle)} posted: ${userFirst}\n` +
+    `You're looking at: ${userTag}\n` +
+    `But original poster was: ${origTag}\n\n` +
+    `📅 They posted first ${origFirstLabel}: ${origFirst}\n` +
+    `📅 ${userTag} posted ${userFirstLabel}: ${userFirst}\n` +
     `💰 Original price: ${origPrice}\n`
-  if (userPrice) body += `💰 ${maskName(userHandle)} shown price: ${userPrice}\n`
+  if (userPrice) body += `💰 ${userTag} shown price: ${userPrice}\n`
   if (markup && markup > 0) {
     body += `📈 Markup: ${NAIRA_DIRECT(markup)} above the original\n`
   }
   body +=
-    `\n⚠️ Contact ${maskName(origHandle)} directly instead — re-posters often inflate prices or never deliver.\n\n` +
+    `\n⚠️ Contact ${origTag} directly instead — re-posters often inflate prices or never deliver.\n\n` +
     '━━━━━━━━━━━━━━━━━━\n' +
     `🔓 Reveal both contacts for ${NAIRA(env.MULTI_CANDIDATE_UNLOCK_PRICE_KOBO)}: Reply REVEAL\n` +
     '🔙 Reply MENU to return'
@@ -386,7 +423,9 @@ function suspiciousRepostVerdict({ userAgent, originalPoster, submission }) {
 
 // CASE C: nothing earlier in our DB. Either truly first or first to reach us.
 function newListingVerdict({ userAgent }) {
-  const handle = userAgent?.name || 'this agent'
+  const tag = userAgent?.is_placeholder || !userAgent?.name
+    ? 'the source handle (could not be verified)'
+    : maskName(userAgent.name)
   return {
     verdict_type: 'NEW_LISTING',
     confidence: 0,
@@ -395,7 +434,7 @@ function newListingVerdict({ userAgent }) {
     message: appendFooter(
       '🆕 NEW LISTING\n\n' +
       "This property hasn't appeared in our database before.\n\n" +
-      `We can't yet verify if ${maskName(handle)} is the original poster — they may simply be the first to reach us.\n\n` +
+      `We can't yet verify if ${tag} is the original poster — they may simply be the first to reach us.\n\n` +
       '🛡️ SAFETY:\n' +
       '✓ Inspect in person, in daylight\n' +
       '✓ Bring someone with you\n' +
