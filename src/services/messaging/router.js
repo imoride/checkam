@@ -99,7 +99,7 @@ async function handleRevealKeyword(to) {
     .from('submissions')
     .select('id, verdict_type')
     .eq('user_phone_hash', hashPhone(to))
-    .in('verdict_type', ['CONFIRMED_MATCH', 'MULTI_CANDIDATE', 'VERIFIED_ORIGINAL', 'SUSPICIOUS_REPOST'])
+    .in('verdict_type', ['CONFIRMED_MATCH', 'MULTI_CANDIDATE', 'VERIFIED_ORIGINAL', 'VERIFIED_CROSS_PLATFORM', 'SUSPICIOUS_REPOST'])
     .eq('paid_unlock', false)
     .order('created_at', { ascending: false })
     .limit(1)

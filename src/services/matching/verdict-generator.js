@@ -4,8 +4,9 @@ const supabase = require('../../config/supabase')
 const env = require('../../config/env')
 const { appendFooter } = require('../messaging/navigation')
 const { findEarliestPoster } = require('./earliest-poster')
+const { findLinkedAgents } = require('./identity-linker')
 const {
-  maskName, maskPhone, platformsLine, NAIRA, NAIRA_DIRECT, relativeDate
+  maskName, maskPhone, platformsLine, PLATFORM_LABELS, NAIRA, NAIRA_DIRECT, relativeDate
 } = require('../messaging/formatter')
 
 // Pulls the agent's public profile + every listing platform we have seen them
@@ -267,6 +268,40 @@ async function generate({ candidates = [], submission = {}, scammer = null, list
   // Enrich the USER's agent (always — we need to display who they submitted)
   const userAgent = userAgentId ? await enrichAgent(userAgentId) : null
 
+  // CROSS-PLATFORM IDENTITY check — does the user share a phone / voice / handle
+  // with any other agent in the DB? If so they're the same operator across
+  // platforms, NOT a re-poster. Fires BEFORE the property-level repost check.
+  let linkage = { linkedAgents: [], hasScammerLink: false, scammerEvidence: null }
+  if (userAgentId && signals) {
+    try {
+      linkage = await findLinkedAgents({ userAgentId, signals, candidates })
+    } catch (err) {
+      const logger = require('../../utils/logger')
+      logger.warn({ err: err.message }, 'identity-linker threw; falling through to repost logic')
+    }
+  }
+
+  // Scammer override: if any linked agent matches the scammer voice registry,
+  // the whole identity is scammer regardless of cross-platform legitimacy.
+  if (linkage.hasScammerLink) {
+    return knownScammerVerdict(linkage.scammerEvidence)
+  }
+
+  if (linkage.linkedAgents.length > 0) {
+    const enrichedLinks = (await Promise.all(
+      linkage.linkedAgents.map((l) => enrichAgent(l.agent_id))
+    )).filter(Boolean)
+    let verdict = verifiedCrossPlatformVerdict({
+      userAgent,
+      linkedAgents: enrichedLinks,
+      linkEvidence: linkage.linkedAgents,
+      sharedPhone: linkage.primarySharedPhone,
+      submission
+    })
+    if (banner) verdict.message = banner + verdict.message
+    return verdict
+  }
+
   // PROPERTY-LEVEL earliest-poster lookup. Compares THIS property's
   // fingerprints (image pHash, voice, audio, URL) against all prior submissions
   // to find the agent whose fingerprint timestamp predates the user's.
@@ -447,6 +482,87 @@ function newListingVerdict({ userAgent }) {
   }
 }
 
+// VERIFIED_CROSS_PLATFORM — user agent + N linked agents are the same human
+// operating across IG/TikTok/X/FB. Show every handle/platform tuple so the
+// reader can recognise the multi-account pattern as legitimate, not as a
+// re-poster relationship.
+function verifiedCrossPlatformVerdict({ userAgent, linkedAgents = [], linkEvidence = [], sharedPhone, submission }) {
+  // Build the bullet list. Prefer the user's first slot, then the linked
+  // agents sorted by earliest first_seen so the senior account leads.
+  const everyone = [userAgent, ...linkedAgents].filter(Boolean)
+  const seen = new Set()
+  const uniqueAgents = []
+  for (const a of everyone) {
+    if (!a?.agent_id || seen.has(a.agent_id)) continue
+    seen.add(a.agent_id)
+    uniqueAgents.push(a)
+  }
+  uniqueAgents.sort((a, b) => {
+    const ta = a.first_seen ? new Date(a.first_seen).getTime() : Infinity
+    const tb = b.first_seen ? new Date(b.first_seen).getTime() : Infinity
+    return ta - tb
+  })
+
+  const bullets = uniqueAgents.map((a) => {
+    if (a.is_placeholder || !a.name) {
+      return `   • unverified source on ${PLATFORM_LABELS[(a.platforms || [])[0]] || (a.platforms || [])[0] || 'this platform'}`
+    }
+    const handle = maskName(a.name)
+    const platform = PLATFORM_LABELS[(a.platforms || [])[0]] || (a.platforms || [])[0]
+    return `   • ${handle}${platform ? ` (${platform})` : ''}`
+  }).join('\n')
+
+  // Pick the most-evidenced signal as the headline justification.
+  const signalCounts = {}
+  for (const link of linkEvidence) {
+    for (const e of link.evidence || []) {
+      signalCounts[e.signal] = (signalCounts[e.signal] || 0) + 1
+    }
+  }
+  let proofLine
+  if (sharedPhone) {
+    proofLine = `📞 Same phone confirmed: ${maskPhone(sharedPhone)}`
+  } else if (signalCounts.cross_platform_handle) {
+    proofLine = '🔗 Same handle confirmed across platforms'
+  } else if (signalCounts.voice_strict) {
+    proofLine = '🎙️ Same voice fingerprint confirmed'
+  } else if (signalCounts.voice_writing_combo) {
+    proofLine = '🎙️ Voice + writing-style match confirmed'
+  } else {
+    proofLine = '🔗 Same identity confirmed across platforms'
+  }
+
+  const firstSeen = userAgent?.first_seen ? relativeDate(userAgent.first_seen) : 'today'
+  const firstSeenLabel = userAgent?.first_seen_source === 'platform' ? 'on platform' : 'on CheckAm'
+  const price = submission?.price ? NAIRA_DIRECT(submission.price) : 'not detected'
+
+  const body =
+    '✅ VERIFIED — SAME AGENT ACROSS PLATFORMS\n\n' +
+    'This operator is active on multiple platforms with matching contacts:\n' +
+    bullets + '\n\n' +
+    proofLine + '\n' +
+    `📅 First seen ${firstSeenLabel}: ${firstSeen}\n` +
+    `💰 Posted price: ${price}\n\n` +
+    '✓ This is a normal multi-platform operator, not a re-poster.\n' +
+    '✓ Safer to proceed — but still verify in person.\n\n' +
+    '🛡️ SAFETY:\n' +
+    '✓ Inspect in daylight\n' +
+    '✓ Bring someone with you\n' +
+    '✓ Never pay deposit before meeting landlord\n\n' +
+    '━━━━━━━━━━━━━━━━━━\n' +
+    `🔓 Reveal unmasked phone for ${NAIRA(env.UNLOCK_PRICE_KOBO)}: Reply REVEAL\n` +
+    '🔙 Reply MENU to return'
+
+  return {
+    verdict_type: 'VERIFIED_CROSS_PLATFORM',
+    confidence: 95,
+    requires_payment: true,
+    unlock_price_kobo: env.UNLOCK_PRICE_KOBO,
+    agents: uniqueAgents,
+    message: body
+  }
+}
+
 module.exports = {
   generate,
   revealMessage,
@@ -455,5 +571,6 @@ module.exports = {
   multiAgentVerdict,
   weakSignalVerdict,
   noMatchVerdict,
-  knownScammerVerdict
+  knownScammerVerdict,
+  verifiedCrossPlatformVerdict
 }
