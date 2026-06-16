@@ -6,9 +6,30 @@ const { appendFooter } = require('../messaging/navigation')
 const { findEarliestPoster } = require('./earliest-poster')
 const { findLinkedAgents } = require('./identity-linker')
 const { tier: trustTier } = require('../trust/trust-score')
+const { computePackage } = require('../forensics/rental-package')
 const {
   maskName, maskPhone, platformsLine, PLATFORM_LABELS, NAIRA, NAIRA_DIRECT, relativeDate
 } = require('../messaging/formatter')
+
+// Renders the money section of a verdict: the advertised rent plus the standard
+// Nigerian fee package (agent + legal), so a tenant sees the REAL up-front cost,
+// not just the headline rent. Fees are estimated at the 10%+10% convention
+// unless the listing itemised them, in which case "(est.)" is dropped.
+function priceBlock(submission) {
+  const rent = submission?.price
+  if (!rent) return '💰 Posted price: not detected\n'
+  const pkg = submission?.package || computePackage({ rent_naira: rent })
+  if (!pkg) return `💰 Posted price: ${NAIRA_DIRECT(rent)}\n`
+  const per = pkg.period === 'monthly' ? '/mo' : pkg.period === 'yearly' ? '/yr' : ''
+  const estTag = pkg.estimated ? ' (est.)' : ''
+  const feeTag = pkg.estimated ? ' (est. 10%)' : ''
+  let s = `💰 Rent: ${NAIRA_DIRECT(pkg.rent_naira)}${per}\n`
+  s += `🧾 Agent fee${feeTag}: ${NAIRA_DIRECT(pkg.agent_fee_naira)}\n`
+  s += `📄 Legal/agreement${feeTag}: ${NAIRA_DIRECT(pkg.agreement_fee_naira)}\n`
+  if (pkg.caution_fee_naira) s += `🔐 Caution deposit: ${NAIRA_DIRECT(pkg.caution_fee_naira)}\n`
+  s += `📦 Total package${estTag}: ${NAIRA_DIRECT(pkg.total_package_naira)}\n`
+  return s
+}
 
 // Pulls the agent's public profile + every listing platform we have seen them
 // on. Returns null fields gracefully if the agent isn't enriched yet.
@@ -386,7 +407,6 @@ function verifiedOriginalVerdict({ userAgent, submission }) {
   const firstSeenLabel = userAgent?.first_seen_source === 'platform' ? 'on platform' : 'on CheckAm'
   const platforms = userAgent?.platforms?.length ? platformsLine(userAgent.platforms) : 'this platform'
   const phone = userAgent?.phones?.[0] || '—'
-  const price = submission?.price ? NAIRA_DIRECT(submission.price) : 'not detected'
 
   const score = Number.isFinite(userAgent?.trust_score) ? userAgent.trust_score : null
   const trustLine = score != null
@@ -397,7 +417,7 @@ function verifiedOriginalVerdict({ userAgent, submission }) {
     '✅ VERIFIED ORIGINAL POSTER\n\n' +
     `${handleLine}\n\n` +
     `📅 First seen ${firstSeenLabel}: ${firstSeen}\n` +
-    `💰 Posted price: ${price}\n` +
+    priceBlock(submission) +
     `📍 Found on: ${platforms}\n` +
     `📞 Phone (from bio): ${maskPhone(phone)}\n` +
     trustLine +
@@ -545,7 +565,6 @@ function verifiedCrossPlatformVerdict({ userAgent, linkedAgents = [], linkEviden
 
   const firstSeen = userAgent?.first_seen ? relativeDate(userAgent.first_seen) : 'today'
   const firstSeenLabel = userAgent?.first_seen_source === 'platform' ? 'on platform' : 'on CheckAm'
-  const price = submission?.price ? NAIRA_DIRECT(submission.price) : 'not detected'
 
   // Aggregate trust score = min(all linked agents). If ALL linked agents are
   // >=90 the verdict gets a "fully verified" stamp.
@@ -564,7 +583,7 @@ function verifiedCrossPlatformVerdict({ userAgent, linkedAgents = [], linkEviden
     bullets + '\n\n' +
     proofLine + '\n' +
     `📅 First seen ${firstSeenLabel}: ${firstSeen}\n` +
-    `💰 Posted price: ${price}\n` +
+    priceBlock(submission) +
     trustLine +
     fullyStamp +
     '\n✓ This is a normal multi-platform operator, not a re-poster.\n' +

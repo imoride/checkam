@@ -8,6 +8,7 @@ const scammerCheck = require('../services/matching/scammer-check')
 const rentalStatusCheck = require('../services/matching/rental-status-check')
 const { findMatches } = require('../services/matching/candidate-finder')
 const { upsertAgentAndListing } = require('../services/matching/upsert-listing')
+const { computePackage } = require('../services/forensics/rental-package')
 const { findLinkedAgents } = require('../services/matching/identity-linker')
 const { computeAndPersist: computeTrustScore } = require('../services/trust/trust-score')
 const { generate } = require('../services/matching/verdict-generator')
@@ -89,7 +90,9 @@ async function processSubmission(job) {
       handle: resolved.handle,
       platform: resolved.platform,
       url,
-      text: resolved.text,
+      // Forwarded videos have no WhatsApp caption — fall back to the burned-in
+      // overlay text recovered by frame OCR so the listing record keeps the ad copy.
+      text: resolved.text || signals.ocr?.value || null,
       price: content?.price,
       postedAt: resolved.postedAt,
       signals  // enables __media: synthesis for forwarded media with no URL
@@ -162,7 +165,14 @@ async function processSubmission(job) {
     }
 
     // 6. Verdict.
-    const submission = { price: signals.price?.value?.value_naira || content?.price }
+    const rentNaira = signals.price?.value?.value_naira || content?.price || null
+    const submission = {
+      price: rentNaira,
+      // Carry the full rent + agent-fee + total-package breakdown through to the
+      // verdict copy. Uses itemised fees when the listing stated them, else the
+      // standard 10%+10% Nigerian estimate.
+      package: signals.price?.value?.package || (rentNaira ? computePackage({ rent_naira: rentNaira }) : null)
+    }
     const verdict = await generate({
       candidates,
       submission,

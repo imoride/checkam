@@ -13,6 +13,7 @@ const network = require('./network-graph')
 const crossPlatform = require('./cross-platform-discovery')
 const price = require('./price-extractor')
 const { transcribe } = require('../ai/whisper')
+const { extractText } = require('../ai/vision')
 const logger = require('../../utils/logger')
 
 async function runAll(input = {}) {
@@ -34,13 +35,29 @@ async function runAll(input = {}) {
     transcript = await transcribe(audioUrl).catch(() => null)
   }
 
+  // OCR every visual ONCE here, then share the text with the phone, price and
+  // writing extractors. Reels/TikToks burn the whole ad — rent, address, phone
+  // — into the frames as overlay text with no WhatsApp caption, so this is the
+  // ONLY place that text is recoverable. Doing it once avoids paying for the
+  // same Vision call inside each extractor.
+  let ocrText = ''
+  if (allVisuals.length) {
+    const ocrs = await Promise.all(allVisuals.map((v) => extractText(v).catch(() => '')))
+    ocrText = ocrs.filter(Boolean).join('\n').trim()
+    if (ocrText) logger.info({ chars: ocrText.length, visuals: allVisuals.length }, 'frame OCR captured caption')
+  }
+
+  // The text the agent actually wrote — typed caption merged with burned-in
+  // overlay text — drives price, phone and writing-style.
+  const effectiveText = [input.text, ocrText].filter(Boolean).join('\n').trim() || null
+
   const tasks = [
-    ['phone',                phone.extract({ text: input.text, images: input.images, videoFrames: input.videoFrames, transcript })],
-    ['price',                price.extract({ text: input.text, transcript })],
+    ['phone',                phone.extract({ text: input.text, ocrText, transcript })],
+    ['price',                price.extract({ text: input.text, ocrText, transcript })],
     ['image_fingerprint',    image.compute(allVisuals)],
     ['voice',                voice.compute({ audioUrl, audioBytes: input.audioBytes, durationSeconds: input.audioDuration, snr: input.audioSnr })],
     ['audio_fingerprint',    audio.compute({ audioBytes: input.audioBytes, durationSeconds: input.audioDuration })],
-    ['writing_style',        writing.analyze(input.text)],
+    ['writing_style',        writing.analyze(effectiveText)],
     ['videographer_style',   videographer.analyze({ frames: input.videoFrames, metadata: input.video })],
     ['environmental_clues',  environmental.extract(allVisuals)],
     ['posting_metadata',     posting.extract({ url: input.url, postedAt: input.postedAt, platformMeta: input.platformMeta })],
@@ -54,6 +71,11 @@ async function runAll(input = {}) {
     if (res.status === 'fulfilled') out[key] = res.value
     else out[key] = { signal_type: key, value: null, confidence: 0, error: res.reason?.message }
   })
+
+  // Expose the recovered caption so the processor can persist it as the
+  // listing's text (forwarded videos have no WhatsApp caption of their own).
+  out.ocr = { signal_type: 'ocr', value: ocrText || null, confidence: ocrText ? 100 : 0 }
+  out.effective_text = effectiveText
 
   // Cross-platform discovery — fan out across IG/TikTok/X/FB for the same handle.
   out.cross_platform = await crossPlatform.discover({
@@ -90,7 +112,9 @@ async function runAll(input = {}) {
     account_conf: out.account_metadata?.confidence,
     posting_conf: out.posting_metadata?.confidence,
     network_conf: out.network_graph?.confidence,
-    visuals_count: allVisuals.length
+    visuals_count: allVisuals.length,
+    ocr_chars: ocrText.length,
+    price_naira: out.price?.value?.value_naira || null
   }, 'forensics signals summary')
 
   return out

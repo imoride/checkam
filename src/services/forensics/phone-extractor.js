@@ -32,20 +32,25 @@ function findInText(text) {
   return [...out]
 }
 
-async function extract({ text, images = [], videoFrames = [], transcript, audioUrl } = {}) {
+async function extract({ text, images = [], videoFrames = [], transcript, audioUrl, ocrText } = {}) {
   const phones = new Set()
-  const sources = { caption: 0, image_ocr: 0, frame_ocr: 0, audio_transcript: 0 }
+  const sources = { caption: 0, ocr: 0, image_ocr: 0, frame_ocr: 0, audio_transcript: 0 }
 
   for (const p of findInText(text)) { phones.add(p); sources.caption++ }
 
-  for (const img of images) {
-    const ocr = await extractText(img)
-    for (const p of findInText(ocr)) { phones.add(p); sources.image_ocr++ }
-  }
-
-  for (const frame of videoFrames) {
-    const ocr = await extractText(frame)
-    for (const p of findInText(ocr)) { phones.add(p); sources.frame_ocr++ }
+  if (ocrText != null) {
+    // Caller (forensics/index) already OCR'd the visuals once and shared the
+    // text — reuse it instead of paying for the same Vision calls again.
+    for (const p of findInText(ocrText)) { phones.add(p); sources.ocr++ }
+  } else {
+    for (const img of images) {
+      const ocr = await extractText(img)
+      for (const p of findInText(ocr)) { phones.add(p); sources.image_ocr++ }
+    }
+    for (const frame of videoFrames) {
+      const ocr = await extractText(frame)
+      for (const p of findInText(ocr)) { phones.add(p); sources.frame_ocr++ }
+    }
   }
 
   // Use pre-computed transcript if provided, else fetch one from audioUrl.

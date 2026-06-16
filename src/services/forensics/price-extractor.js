@@ -2,9 +2,14 @@
 
 // Extract Nigerian rental prices from any text.
 // Handles: ₦1,600,000  |  NGN 650k  |  1.6M yearly  |  650k monthly
-// Returns { value_naira, raw, period } for the strongest match.
+// Returns { value_naira, raw, period, package } for the strongest match.
+//
+// "Any text" now includes OCR of the video frames (input.ocrText). Most Reels
+// burn the rent INTO the video ("FOR RENT ... ₦3.5M /YR") with no WhatsApp
+// caption at all, so without the frame OCR the price was never seen.
 
 const logger = require('../../utils/logger')
+const { computePackage } = require('./rental-package')
 
 // Period normaliser: most Nigerian rentals are quoted yearly. Default to that.
 const PERIOD_WORDS = {
@@ -42,6 +47,21 @@ function parseAmount(raw, suffix) {
   return Math.round(num)
 }
 
+// Best-effort extraction of an explicitly-stated, labelled fee.
+// e.g. "agency fee 350k", "agreement: ₦350,000", "caution 200k".
+// Returns the naira amount or null. Guarded by the caller against absurd values.
+function extractLabeledFee(haystack, labelRe) {
+  if (!haystack) return null
+  const re = new RegExp(
+    labelRe.source +
+      '[^\\d₦]{0,15}(?:₦|NGN\\s*|N)?\\s*([\\d][\\d,]*(?:\\.\\d+)?)\\s*([kKmM])?',
+    'i'
+  )
+  const m = haystack.match(re)
+  if (!m) return null
+  return parseAmount(m[1], m[2])
+}
+
 function periodNear(text, idx) {
   // Look 25 chars before and 35 chars after the match for a period word.
   const window = text.slice(Math.max(0, idx - 25), idx + 35)
@@ -59,8 +79,10 @@ function withinSanity(value, period) {
   return value >= 5000 && value <= 50000000
 }
 
-function extract({ text, transcript } = {}) {
-  const haystack = [text || '', transcript || ''].filter(Boolean).join('\n')
+function extract({ text, transcript, ocrText } = {}) {
+  // OCR text (burned-in video caption) is a first-class source alongside the
+  // typed caption and the audio transcript.
+  const haystack = [text || '', ocrText || '', transcript || ''].filter(Boolean).join('\n')
   if (!haystack) {
     return { signal_type: 'price', value: null, confidence: 0 }
   }
@@ -92,10 +114,26 @@ function extract({ text, transcript } = {}) {
   // (people usually advertise the yearly rate prominently).
   candidates.sort((a, b) => b.confidence - a.confidence || b.value_naira - a.value_naira)
   const best = candidates[0]
-  logger.info({ best, total_candidates: candidates.length }, 'price extracted')
+
+  // Pull any explicitly-itemised fees out of the same haystack. Sanity-guard:
+  // a real fee is below the rent and above ₦1,000 (rejects "10%" → 10 etc.).
+  const sane = (v) => Number.isFinite(v) && v > 1000 && v < best.value_naira
+  const rawAgent = extractLabeledFee(haystack, /agen(?:cy|t)\s*(?:fee)?/)
+  const rawAgreement = extractLabeledFee(haystack, /(?:agreement|legal)\s*(?:fee)?/)
+  const rawCaution = extractLabeledFee(haystack, /(?:caution|security|refundable)\s*(?:fee|deposit)?/)
+
+  const pkg = computePackage({
+    rent_naira: best.value_naira,
+    period: best.period,
+    agentFee: sane(rawAgent) ? rawAgent : null,
+    agreementFee: sane(rawAgreement) ? rawAgreement : null,
+    cautionFee: sane(rawCaution) ? rawCaution : null
+  })
+
+  logger.info({ best, package: pkg, total_candidates: candidates.length }, 'price extracted')
   return {
     signal_type: 'price',
-    value: best,
+    value: { ...best, package: pkg },
     confidence: best.confidence
   }
 }
