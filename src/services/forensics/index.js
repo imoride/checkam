@@ -12,6 +12,7 @@ const account = require('./account-metadata')
 const network = require('./network-graph')
 const crossPlatform = require('./cross-platform-discovery')
 const price = require('./price-extractor')
+const { extractLocation } = require('./location-extractor')
 const { transcribe } = require('../ai/whisper')
 const { extractText } = require('../ai/vision')
 const { extractHandleFromOCR } = require('./screenshot-handle')
@@ -77,6 +78,11 @@ async function runAll(input = {}) {
   // listing's text (forwarded videos have no WhatsApp caption of their own).
   out.ocr = { signal_type: 'ocr', value: ocrText || null, confidence: ocrText ? 100 : 0 }
   out.effective_text = effectiveText
+
+  // Best-effort location string for the verdict's "Location:" line. Null when
+  // nothing recognisable is present — never invented.
+  const location = extractLocation(effectiveText)
+  out.location = { signal_type: 'location', value: location, confidence: location ? 70 : 0 }
 
   // When no handle was provided (forwarded screenshot with no URL), try to
   // extract the agent's social handle from the IG/TikTok/FB chrome visible in

@@ -81,7 +81,7 @@ async function voiceMatches(map, embedding) {
   const vec = `[${embedding.join(',')}]`
   const { data, error } = await supabase.rpc('match_voice_embeddings', {
     query_embedding: vec,
-    similarity_threshold: 0.75,
+    similarity_threshold: 0.85,   // strong-signal floor — no weak voice matches
     match_count: 10
   })
   if (error || !data) return
@@ -116,23 +116,20 @@ async function networkMatches(map, networkValue) {
   }
 }
 
-// Same handle on multiple submissions — even when the user reposts under
-// a different URL, the agent handle is the strongest cheap signal.
+// Exact handle on the SAME platform → strong match. We deliberately do NOT
+// match a handle across platforms here: two accounts sharing a name on IG vs
+// TikTok aren't provably the same person, and counting that fabricates links.
 async function handleExactMatch(map, handle, platform) {
   if (!handle || handle.startsWith('__url:')) return
-  const { data, error } = await supabase
+  let q = supabase
     .from('agents')
     .select('id, primary_platform')
     .eq('primary_handle', handle)
     .limit(10)
+  if (platform) q = q.eq('primary_platform', platform)
+  const { data, error } = await q
   if (error || !data?.length) return
-  for (const row of data) {
-    // Same handle anywhere → 15; cross-platform same handle (powerful) → 25.
-    const points = (platform && row.primary_platform && row.primary_platform !== platform)
-      ? WEIGHTS.handle_exact + 10
-      : WEIGHTS.handle_exact
-    addScore(map, row.id, points, 'handle_exact')
-  }
+  for (const row of data) addScore(map, row.id, WEIGHTS.handle_exact, 'handle_exact')
 }
 
 // Chromaprint hash cross-match — same backing audio reused across listings.
@@ -258,18 +255,19 @@ async function postingMetadataMatches(map, value) {
 async function findMatches(signals, ctx = {}) {
   const map = new Map()
 
+  // STRICT MATCHING — only signals that PROVE the same listing/operator may
+  // create a candidate: exact URL, exact phone, image pHash (hamming < 10),
+  // voice cosine > 0.85, exact handle on the same platform, or the same backing
+  // audio. Weak signals (writing style, environmental clues, posting time,
+  // videographer style, network) are intentionally NOT scored here — alone they
+  // fabricate matches and contaminate unrelated agents.
   await Promise.allSettled([
     urlExactMatch(map, ctx.url || signals.posting_metadata?.value?.source_url),
     phoneMatches(map, signals.phone?.value),
     imageMatches(map, signals.image_fingerprint?.value),
     voiceMatches(map, signals.voice?.value),
     audioFingerprintMatch(map, signals.audio_fingerprint?.value),
-    handleExactMatch(map, ctx.handle, ctx.platform),
-    styleMatches(map, signals.writing_style?.value),
-    networkMatches(map, signals.network_graph?.value),
-    videographerMatches(map, signals.videographer_style?.value),
-    environmentalMatches(map, signals.environmental_clues?.value),
-    postingMetadataMatches(map, signals.posting_metadata?.value)
+    handleExactMatch(map, ctx.handle, ctx.platform)
   ]).catch((err) => logger.error({ err: err.message }, 'matching parallel error'))
 
   const ranked = [...map.entries()]

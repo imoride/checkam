@@ -204,6 +204,7 @@ async function processSubmission(job) {
     const rentNaira = signals.price?.value?.value_naira || content?.price || null
     const submission = {
       price: rentNaira,
+      location: signals.location?.value || null,
       // Carry the full rent + agent-fee + total-package breakdown through to the
       // verdict copy. Uses itemised fees when the listing stated them, else the
       // standard 10%+10% Nigerian estimate.

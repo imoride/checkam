@@ -127,7 +127,9 @@ async function resolveShortUrl(url) {
   }
 }
 
-const SOCIAL_REGEX = /(?:instagram\.com|facebook\.com|fb\.watch|tiktok\.com|twitter\.com|x\.com)\//i
+// Scope locked to Instagram, Facebook and TikTok. X/Twitter is intentionally
+// unsupported — its media is rarely property listings and the API is gated.
+const SOCIAL_REGEX = /(?:instagram\.com|facebook\.com|fb\.watch|tiktok\.com)\//i
 
 function isSocialUrl(url) {
   return SOCIAL_REGEX.test(url || '')

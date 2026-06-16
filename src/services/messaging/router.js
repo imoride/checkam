@@ -102,7 +102,7 @@ async function handleRevealKeyword(to) {
     .from('submissions')
     .select('id, verdict_type')
     .eq('user_phone_hash', hashPhone(to))
-    .in('verdict_type', ['CONFIRMED_MATCH', 'MULTI_CANDIDATE', 'VERIFIED_ORIGINAL', 'VERIFIED_CROSS_PLATFORM', 'SUSPICIOUS_REPOST'])
+    .in('verdict_type', ['CONFIRMED_MATCH', 'MULTI_CANDIDATE', 'SUSPICIOUS_REPOST'])
     .eq('paid_unlock', false)
     .order('created_at', { ascending: false })
     .limit(1)
@@ -300,11 +300,22 @@ async function handleDetectStep({ wa_id, message, state }) {
 }
 
 // Route a listing message straight to analysis. Screenshots are auto-extracted
-// by Claude Vision in the forensics pipeline — no caption step.
+// by Claude Vision in the forensics pipeline — no caption step. Scope is locked
+// to three input types: URL, forwarded video, screenshot.
 async function routeListingMessage({ wa_id, message, state }) {
+  // Voice notes / audio are NOT a verification input (only URL, video, image).
+  if (message.type === 'audio') {
+    return wa.safeSend(wa.sendText, wa_id,
+      "I can only verify a *link*, a *screenshot*, or a *video*.\n" +
+      'To report a scammer’s voice note instead, reply 3.')
+  }
+  if (['document', 'sticker', 'location', 'contacts'].includes(message.type)) {
+    return wa.safeSend(wa.sendText, wa_id,
+      'Send the listing as a link, a screenshot, or a video.')
+  }
   if (message.type === 'text' && !URL_REGEX.test(message.text?.body || '')) {
     return wa.safeSend(wa.sendText, wa_id,
-      'Send the listing — a link, a screenshot, a video, or a voice note.')
+      'Send the listing — a link, a screenshot, or a video.')
   }
   return enqueueDetectSubmission({ wa_id, message, state })
 }
