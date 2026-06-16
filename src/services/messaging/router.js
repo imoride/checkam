@@ -9,7 +9,7 @@ const supabase = require('../../config/supabase')
 const env = require('../../config/env')
 const find = require('../find/find-search')
 const { initializeFindUnlock } = require('../payment/paystack-init')
-const phoneExtractor = require('../forensics/phone-extractor')
+const { parseUserPhone, hashPhone } = require('../../utils/crypto')
 
 const FLOWS = {
   DETECT: 'detect',
@@ -54,11 +54,12 @@ async function startReport(to) {
 
 function matchMenuShortcut(text) {
   const t = (text || '').trim().toLowerCase()
-  if (['1', '1️⃣', 'check', 'detect'].includes(t)) return 'detect'
+  if (['1', '1️⃣', 'check', 'detect', 'verify'].includes(t)) return 'detect'
   if (['2', '2️⃣', 'find', 'agents'].includes(t)) return 'find'
   if (['3', '3️⃣', 'report', 'scam'].includes(t)) return 'report'
-  if (['4', '4️⃣', 'how', 'info'].includes(t)) return 'how'
-  if (['5', '5️⃣', 'support', 'help'].includes(t)) return 'support'
+  if (['4', '4️⃣', 'account', 'my account'].includes(t)) return 'account'
+  if (['how', 'info'].includes(t)) return 'how'
+  if (['support', 'help'].includes(t)) return 'support'
   if (['hi', 'hello', 'hey', 'start', 'good morning', 'good afternoon', 'good evening'].includes(t)) return 'menu'
   return null
 }
@@ -69,6 +70,7 @@ async function handleInteractiveReply(to, reply) {
     case 'menu:detect':  return startDetect(to)
     case 'menu:find':    return startFind(to)
     case 'menu:report':  return startReport(to)
+    case 'menu:account': return handleAccount(to)
     case 'menu:how':     return wa.safeSend(wa.sendText, to, menus.HOW_IT_WORKS)
     case 'menu:support': return wa.safeSend(wa.sendText, to, menus.SUPPORT)
     case 'nav:menu':     return handleMenuKeyword(to)
@@ -207,6 +209,7 @@ async function dispatch({ wa_id, message }) {
     if (shortcut === 'detect')  return startDetect(wa_id)
     if (shortcut === 'find')    return startFind(wa_id)
     if (shortcut === 'report')  return startReport(wa_id)
+    if (shortcut === 'account') return handleAccount(wa_id)
     if (shortcut === 'how')     return wa.safeSend(wa.sendText, wa_id, menus.HOW_IT_WORKS)
     if (shortcut === 'support') return wa.safeSend(wa.sendText, wa_id, menus.SUPPORT)
 
@@ -245,17 +248,18 @@ async function dispatch({ wa_id, message }) {
   return sendWelcome(wa_id)
 }
 
-// Step machine for the CHECK flow: phone → listing → (screenshot ? caption).
+// Step machine for the CHECK flow: phone → listing. A screenshot is analysed
+// directly — Claude Vision reads the handle, caption, price, phone and location
+// out of the image, so we never ask the user to re-type what's already visible.
 async function handleDetectStep({ wa_id, message, state }) {
   // ---- STEP 1: awaiting the agent's phone number ----
   if (state.step === 'awaiting_phone') {
     if (message.type === 'text') {
       const body = (message.text?.body || '').trim()
 
-      // SKIP → no phone, advance to the listing step.
+      // SKIP (still honoured, just not advertised) → analyse without a phone.
       if (/^skip$/i.test(body)) {
         await session.patch(wa_id, { agent_phone: null, step: 'awaiting_listing' })
-        // If they already pasted a URL before we asked for the phone, run it now.
         if (state.pending_url) {
           return enqueueDetectSubmission({ wa_id, message: urlMessage(state.pending_url), state: { ...state, agent_phone: null } })
         }
@@ -268,16 +272,14 @@ async function handleDetectStep({ wa_id, message, state }) {
         return enqueueDetectSubmission({ wa_id, message, state: { ...state, agent_phone: null } })
       }
 
-      // Otherwise try to read a Nigerian number out of the text.
-      const phones = phoneExtractor.findInText(body)
-      if (!phones.length) {
-        return wa.safeSend(wa.sendText, wa_id,
-          "I couldn't read a phone number there. Send it like 0803 123 4567, or reply SKIP.\n\n" +
-          '🔙 Reply MENU to return')
+      // Trust the user with format — parseUserPhone accepts any common form.
+      const phone = parseUserPhone(body)
+      if (!phone) {
+        return wa.safeSend(wa.sendText, wa_id, menus.DETECT_BAD_PHONE)
       }
-      await session.patch(wa_id, { agent_phone: phones[0], step: 'awaiting_listing' })
+      await session.patch(wa_id, { agent_phone: phone, step: 'awaiting_listing' })
       if (state.pending_url) {
-        return enqueueDetectSubmission({ wa_id, message: urlMessage(state.pending_url), state: { ...state, agent_phone: phones[0] } })
+        return enqueueDetectSubmission({ wa_id, message: urlMessage(state.pending_url), state: { ...state, agent_phone: phone } })
       }
       return sendIntro(wa_id, menus.DETECT_ASK_LISTING)
     }
@@ -293,41 +295,16 @@ async function handleDetectStep({ wa_id, message, state }) {
     return routeListingMessage({ wa_id, message, state })
   }
 
-  // ---- STEP 3: awaiting the screenshot caption ----
-  if (state.step === 'awaiting_caption') {
-    let caption = null
-    if (message.type === 'text') {
-      const body = (message.text?.body || '').trim()
-      caption = /^done$/i.test(body) ? null : body
-    } else if (message.type === 'image') {
-      // They sent another screenshot instead of a caption — use the newest.
-      await session.patch(wa_id, { pending_image_id: message.image?.id })
-      return wa.safeSend(wa.sendText, wa_id,
-        '📸 Updated to your latest screenshot. Paste the caption text, or reply DONE.')
-    }
-    const imageId = state.pending_image_id
-    return enqueueDetectSubmission({
-      wa_id,
-      message: { type: 'image', id: imageId, image: { id: imageId } },
-      state: { ...state, caption }
-    })
-  }
-
   // Fallback — unexpected step, restart cleanly.
   return startDetect(wa_id)
 }
 
-// Decide what to do with a listing message: a screenshot pauses for its caption;
-// everything else (URL, video, voice) goes straight to analysis.
+// Route a listing message straight to analysis. Screenshots are auto-extracted
+// by Claude Vision in the forensics pipeline — no caption step.
 async function routeListingMessage({ wa_id, message, state }) {
-  if (message.type === 'image') {
-    await session.patch(wa_id, { pending_image_id: message.image?.id, step: 'awaiting_caption' })
-    return sendIntro(wa_id, menus.DETECT_ASK_CAPTION)
-  }
   if (message.type === 'text' && !URL_REGEX.test(message.text?.body || '')) {
     return wa.safeSend(wa.sendText, wa_id,
-      "Send me the listing — a link, a screenshot, a video, or a voice note.\n\n" +
-      '🔙 Reply MENU to return')
+      'Send the listing — a link, a screenshot, a video, or a voice note.')
   }
   return enqueueDetectSubmission({ wa_id, message, state })
 }
@@ -340,10 +317,6 @@ function urlMessage(url) {
 async function enqueueDetectSubmission({ wa_id, message, state = {} }) {
   await wa.safeSend(wa.sendText, wa_id, '🔬 Analysing... give me 30 seconds.')
   const content = await extractContent(message)
-
-  // A screenshot caption typed in STEP 3 becomes the listing text so the
-  // price / phone / location extractors can read it even when OCR misses.
-  if (state.caption) content.text = [content.text, state.caption].filter(Boolean).join('\n')
 
   const payload = {
     user_phone: wa_id,
@@ -511,6 +484,44 @@ async function handleFindAgentsKeyword(wa_id) {
   }
   const list = await find.buildUnlockedList(search.id)
   return wa.safeSend(wa.sendText, wa_id, list)
+}
+
+// "My account" (menu option 4) — a clean summary of the user's recent checks.
+async function handleAccount(wa_id) {
+  let body = menus.ACCOUNT_HEADER + '\n\n'
+  try {
+    const { data: rows } = await supabase
+      .from('submissions')
+      .select('verdict_type, created_at, paid_unlock')
+      .eq('user_phone_hash', hashPhone(wa_id))
+      .order('created_at', { ascending: false })
+      .limit(5)
+
+    const labels = {
+      VERIFIED_ORIGINAL: '✅ Verified original',
+      VERIFIED_CROSS_PLATFORM: '✅ Verified (multi-platform)',
+      SUSPICIOUS_REPOST: '⚠️ Likely re-poster',
+      NEW_LISTING: '🆕 New listing',
+      KNOWN_SCAMMER: '🚨 Known scammer'
+    }
+
+    if (!rows?.length) {
+      body += "You haven't checked any listings yet.\n\nSend *1* to verify your first property."
+    } else {
+      const total = rows.length
+      body += `Recent checks (${total}):\n\n`
+      for (const r of rows) {
+        const label = labels[r.verdict_type] || '🔍 Checked'
+        const paid = r.paid_unlock ? ' • unlocked' : ''
+        body += `${label} — ${new Date(r.created_at).toLocaleDateString('en-NG')}${paid}\n`
+      }
+      body += '\nSend *1* to verify another listing.'
+    }
+  } catch (err) {
+    logger.error({ err: err.message }, 'account view failed')
+    body += 'Could not load your history right now. Please try again shortly.'
+  }
+  return wa.safeSend(wa.sendText, wa_id, body)
 }
 
 async function extractContent(message) {

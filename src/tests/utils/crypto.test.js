@@ -7,7 +7,25 @@ require('module')._cache[require.resolve('../../config/env')] = {
   exports: { PHONE_HASH_SALT: 'test-salt' }
 }
 
-const { hashPhone, normalizeNigerianPhone, timingSafeEqualHex } = require('../../utils/crypto')
+const { hashPhone, normalizeNigerianPhone, parseUserPhone, timingSafeEqualHex } = require('../../utils/crypto')
+
+test('parseUserPhone normalizes every user format to E.164', () => {
+  const expected = '+2348168936164'
+  for (const input of [
+    '08168936164', '8168936164', '+2348168936164',
+    '0816 893 6164', '0816-893-6164', '+234 816 893 6164',
+    '234 816 893 6164', '08168936164 ' // trailing space
+  ]) {
+    assert.equal(parseUserPhone(input), expected, `failed on: ${input}`)
+  }
+})
+
+test('parseUserPhone returns null for unreadable input', () => {
+  assert.equal(parseUserPhone('garbage123'), null)
+  assert.equal(parseUserPhone('12345'), null)
+  assert.equal(parseUserPhone(''), null)
+  assert.equal(parseUserPhone(null), null)
+})
 
 test('hashPhone deterministic + 64 hex chars', () => {
   const h1 = hashPhone('+2348031234567')

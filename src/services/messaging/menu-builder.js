@@ -6,65 +6,50 @@ const { appendFooter } = require('./navigation')
 // All interactive bodies ≤ 1024 chars (Cloud API hard limit).
 
 const WELCOME_BODY =
-  "👋 Welcome to CheckAm\n\n" +
-  "Nigeria's housing trust platform.\n" +
-  'We protect you from rental scams.\n\n' +
-  'What do you need?\n\n' +
-  '1️⃣ 🔍 CHECK a listing\n' +
-  '2️⃣ 🏠 FIND agents in your area\n' +
-  '3️⃣ ⚠️ REPORT a scammer\n' +
-  '4️⃣ ℹ️ HOW it works\n' +
-  '5️⃣ 📞 SUPPORT\n\n' +
-  'Reply with 1, 2, 3, 4 or 5 — or tap a button.'
+  'Welcome to CheckAm 🏠\n\n' +
+  'Your real estate fraud detector for Nigeria.\n\n' +
+  'What would you like to do?\n\n' +
+  '1. Verify property listing\n' +
+  '2. Find verified agent near me\n' +
+  '3. Report a scam\n' +
+  '4. My account\n\n' +
+  'Reply with a number (1-4)'
 
 const WELCOME_LIST_SECTIONS = [
   {
-    title: 'CheckAm Services', // 16
+    title: 'CheckAm', // ≤ 24
     rows: [
-      { id: 'menu:detect', title: '🔍 Check a listing',      description: 'Verify if a property is genuine' },
-      { id: 'menu:find',   title: '🏠 Find agents',          description: 'Trusted agents in your area' },
-      { id: 'menu:report', title: '⚠️ Report a scammer',     description: 'Forward voice or evidence (free)' }
-    ]
-  },
-  {
-    title: 'More',
-    rows: [
-      { id: 'menu:how',     title: 'ℹ️ How it works', description: 'Learn about CheckAm' },
-      { id: 'menu:support', title: '📞 Support',      description: 'Talk to our team' }
+      { id: 'menu:detect',  title: '1. Verify listing',  description: 'Check if a property post is genuine' },
+      { id: 'menu:find',    title: '2. Find an agent',   description: 'Verified agents near you' },
+      { id: 'menu:report',  title: '3. Report a scam',   description: 'Forward voice or evidence (free)' },
+      { id: 'menu:account', title: '4. My account',      description: 'Your checks and history' }
     ]
   }
 ]
 
 // Interactive welcome footer is OPTIONAL (max 60 chars on interactive type).
-const WELCOME_FOOTER = 'Or reply CANCEL anytime to stop'
+const WELCOME_FOOTER = 'Reply with a number (1-4)'
 
-// STEP 1 of the CHECK flow — ask for the agent's phone first. The phone is the
-// single strongest signal for deciding whether the source the user is looking
-// at IS the original poster (CASE A, free) or a re-poster (CASE B, paywalled).
-const DETECT_ASK_PHONE = appendFooter(
-  '🔍 CHECK A LISTING\n\n' +
-  "What phone number is the agent using?\n" +
-  'Send it like: 0803 123 4567\n\n' +
-  "Reply SKIP if you don't have it yet — I can still analyse the listing."
-)
+// STEP 1 of the CHECK flow — ask for the agent's phone. The phone decides
+// whether the source the user is checking IS the original poster (CASE A,
+// free) or a re-poster (CASE B, paywalled). We trust the user with format and
+// normalise on the backend — no hints, no clutter.
+const DETECT_ASK_PHONE =
+  "🔍 *Verify property listing*\n\n" +
+  "What's the agent's phone number?"
 
-// STEP 2 — now ask for the listing itself.
-const DETECT_ASK_LISTING = appendFooter(
+// Re-prompt when the number can't be parsed. Stays minimal — no format lecture.
+const DETECT_BAD_PHONE = "I couldn't read that number. Please try again."
+
+// STEP 2 — now ask for the listing itself. ONE screenshot is enough; we read
+// the handle, caption, price, phone and location straight from the image.
+const DETECT_ASK_LISTING =
   '📥 Now send the listing.\n\n' +
-  'You can send ANY of these:\n' +
-  '• A Facebook / Instagram / TikTok / X link\n' +
-  '• ONE screenshot showing the agent + caption + photos\n' +
+  'Any one of these works:\n' +
+  '• A Facebook, Instagram, TikTok or X link\n' +
+  '• A screenshot of the post\n' +
   '• A property tour video\n' +
   "• A voice note from the agent"
-)
-
-// STEP 3 — only shown when the user sent a screenshot. Ask for the caption so
-// price / phone / location text is recoverable even if OCR misses it.
-const DETECT_ASK_CAPTION = appendFooter(
-  '📸 Got your screenshot.\n\n' +
-  "To analyse it better, also paste the agent's caption / description as text.\n\n" +
-  "Reply DONE if there's no caption to add."
-)
 
 // Kept for backward-compat (any code still importing DETECT_INTRO).
 const DETECT_INTRO = DETECT_ASK_PHONE
@@ -123,29 +108,28 @@ const NAV_BUTTONS = [
 // the canonical welcome message so the user always sees the full menu inline,
 // even if the interactive list's clickable button isn't visible on their device.
 const WELCOME_TEXT_FALLBACK =
-  '👋 Welcome to CheckAm\n\n' +
-  "Nigeria's housing trust platform.\n" +
-  'We protect you from rental scams.\n\n' +
-  'What do you need?\n\n' +
-  '1️⃣ 🔍 CHECK a listing\n' +
-  '2️⃣ 🏠 FIND agents in your area\n' +
-  '3️⃣ ⚠️ REPORT a scammer\n' +
-  '4️⃣ ℹ️ HOW it works\n' +
-  '5️⃣ 📞 SUPPORT\n\n' +
-  'Reply with 1, 2, 3, 4 or 5.\n\n' +
-  '━━━━━━━━━━━━━━━━━━\n' +
-  '🔙 Reply MENU anytime to return\n' +
-  '❌ Reply CANCEL anytime to stop'
+  'Welcome to CheckAm 🏠\n\n' +
+  'Your real estate fraud detector for Nigeria.\n\n' +
+  'What would you like to do?\n\n' +
+  '1. Verify property listing\n' +
+  '2. Find verified agent near me\n' +
+  '3. Report a scam\n' +
+  '4. My account\n\n' +
+  'Reply with a number (1-4)'
+
+// Simple "My account" summary header — recent activity is appended at runtime.
+const ACCOUNT_HEADER = '👤 *My account*'
 
 module.exports = {
   WELCOME_BODY,
   WELCOME_LIST_SECTIONS,
   WELCOME_FOOTER,
   WELCOME_TEXT_FALLBACK,
+  ACCOUNT_HEADER,
   DETECT_INTRO,
   DETECT_ASK_PHONE,
+  DETECT_BAD_PHONE,
   DETECT_ASK_LISTING,
-  DETECT_ASK_CAPTION,
   FIND_INTRO,
   REPORT_INTRO,
   HOW_IT_WORKS,

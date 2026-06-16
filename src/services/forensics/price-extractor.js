@@ -31,8 +31,39 @@ const PATTERNS = [
     name: 'period_anchored',
     re: /([\d][\d,]*(?:\.\d+)?)\s*([kKmM])\s*(?:per\s*)?(yearly|monthly|year|month|annum|annual|p\.?a|p\.?m)/gi,
     confidence: 80
+  },
+  // 2,500,000 yearly / 1600000 monthly — full number, no currency, no suffix.
+  {
+    name: 'number_period',
+    re: /(\d{1,3}(?:,\d{3})+|\d{6,9})\s*(?:per\s*)?(yearly|monthly|year|month)/gi,
+    confidence: 75
+  },
+  // 2.5M / 650k on their own (slang "2.5milly" normalises to "2.5M" first).
+  // Lowest confidence so a real currency/period quote always wins the tie.
+  {
+    name: 'bare_magnitude',
+    re: /([\d][\d,]*(?:\.\d+)?)\s*([kKmM])\b/g,
+    confidence: 60
   }
 ]
+
+// Normalise spelled-out magnitudes and period slang BEFORE the patterns run, so
+// "2.5 million yearly", "2.5milly", "650k mthly", "2.5m /annum" all reduce to a
+// form the regexes already understand (2.5M yearly / 650k monthly / 2.5M yearly).
+function normalizeMagnitudes(text) {
+  return String(text || '')
+    .replace(/milly/gi, 'M')
+    .replace(/million/gi, 'M')
+    .replace(/\bmill\b/gi, 'M')
+    .replace(/thousand/gi, 'k')
+    .replace(/\/?\s*mthly\b/gi, ' monthly')
+    .replace(/\/?\s*mth\b/gi, ' monthly')
+    .replace(/\/?\s*annum\b/gi, ' yearly')
+    .replace(/\/?\s*yr\b/gi, ' yearly')
+    .replace(/\/?\s*mo\b/gi, ' monthly')
+    .replace(/\bp\.?\s*a\b/gi, ' yearly')
+    .replace(/\bp\.?\s*m\b/gi, ' monthly')
+}
 
 // Period detected in the same sentence/window — boosts confidence.
 const PERIOD_RE = /(yearly|monthly|year|month|annum|annual|p\.?a|p\.?m|daily|weekly)/i
@@ -82,10 +113,11 @@ function withinSanity(value, period) {
 function extract({ text, transcript, ocrText } = {}) {
   // OCR text (burned-in video caption) is a first-class source alongside the
   // typed caption and the audio transcript.
-  const haystack = [text || '', ocrText || '', transcript || ''].filter(Boolean).join('\n')
-  if (!haystack) {
+  const rawHaystack = [text || '', ocrText || '', transcript || ''].filter(Boolean).join('\n')
+  if (!rawHaystack) {
     return { signal_type: 'price', value: null, confidence: 0 }
   }
+  const haystack = normalizeMagnitudes(rawHaystack)
 
   const candidates = []
   for (const pat of PATTERNS) {
