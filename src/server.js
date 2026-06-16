@@ -91,11 +91,11 @@ async function logStartupHealth() {
   if (env.NODE_ENV === 'production' && env.BASE_URL.startsWith('http://localhost')) {
     warnings.push('BASE_URL still points to localhost in production — Paystack callbacks will break.')
   }
-  if (!env.INSTAGRAM_COOKIES_B64) {
-    warnings.push('INSTAGRAM_COOKIES_B64 not set — Instagram Reel downloads will fail (anon downloads blocked).')
+  if (!env.INSTAGRAM_COOKIES_B64 && !env.INSTAGRAM_COOKIES_BUCKET_PATH) {
+    warnings.push('No Instagram cookies (INSTAGRAM_COOKIES_BUCKET_PATH or _B64) — Instagram Reel downloads will fail (anon downloads blocked).')
   }
-  if (!env.TIKTOK_COOKIES_B64) {
-    warnings.push('TIKTOK_COOKIES_B64 not set — TikTok downloads may fail when the captcha interstitial triggers.')
+  if (!env.TIKTOK_COOKIES_B64 && !env.TIKTOK_COOKIES_BUCKET_PATH) {
+    warnings.push('No TikTok cookies (TIKTOK_COOKIES_BUCKET_PATH or _B64) — TikTok downloads may fail when the captcha interstitial triggers.')
   }
 
   // Verify the binaries the media pipeline depends on are actually callable.

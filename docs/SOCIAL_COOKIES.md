@@ -13,8 +13,50 @@ response. That means:
 - No videographer style detection
 - No audio chromaprint cross-match
 
-Setting `INSTAGRAM_COOKIES_B64` and `TIKTOK_COOKIES_B64` on Render unblocks the
-forensic pipeline for both platforms.
+Setting cookies for Instagram and TikTok unblocks the forensic pipeline for both
+platforms.
+
+## PREFERRED METHOD — Supabase Storage bucket (handles large cookie jars)
+
+TikTok cookie files are ~500KB, which exceeds Render's environment-variable size
+limit ("argument list too long"). Store the file in the private `scraper-cookies`
+Supabase Storage bucket instead and point a small env var at its path.
+
+### Step 1 — Export cookies.txt (see per-platform steps below)
+
+### Step 2 — Upload to the `scraper-cookies` bucket
+
+Supabase Dashboard → Storage → `scraper-cookies` bucket → Upload file.
+Suggested object paths:
+- TikTok: `tiktok/cookies.txt`
+- Instagram: `instagram/cookies.txt`
+
+(The bucket is private — only the service-role key can read it, which the bot uses.)
+
+### Step 3 — Set the path env var on Render
+
+Render → `checkam-api` → Environment:
+- `TIKTOK_COOKIES_BUCKET_PATH` = `tiktok/cookies.txt`
+- `INSTAGRAM_COOKIES_BUCKET_PATH` = `instagram/cookies.txt`
+- `SCRAPER_COOKIES_BUCKET` = `scraper-cookies` (already defaulted)
+
+The bot downloads the file from Storage to `/tmp` on first use and caches it.
+Startup logs show: `cookies downloaded from Supabase Storage { kind: 'tiktok', bytes: 493000 }`.
+
+### TikTok rate limiting (automatic)
+
+Once cookies work, the bot enforces a minimum 60-second gap between any two
+TikTok-bound requests, plus 10-30s random jitter, so the scraper account looks
+human and avoids captcha/ban. You'll see `throttling TikTok request` in the logs
+when two TikTok submissions arrive close together.
+
+---
+
+## LEGACY METHOD — base64 env var (only for small Instagram jars)
+
+`INSTAGRAM_COOKIES_B64` / `TIKTOK_COOKIES_B64` still work but only if the encoded
+string fits under Render's env limit (~256KB). TikTok jars almost always exceed
+this — use the bucket method above for TikTok.
 
 ## One-time setup per platform (~5 minutes each)
 

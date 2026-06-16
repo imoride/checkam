@@ -7,41 +7,92 @@ const path = require('path')
 const os = require('os')
 const logger = require('../../utils/logger')
 const env = require('../../config/env')
+const supabase = require('../../config/supabase')
 
 const execFileP = promisify(execFile)
 
 const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
 
-// One-shot helper: write the base64-decoded cookies.txt to disk on first use
-// and cache the path so every yt-dlp call reuses it.
-const cookieCache = {} // domain → path
-function getCookiesFilePath(forUrl) {
-  const u = (forUrl || '').toLowerCase()
-  let kind, b64
-  if (/tiktok\.com/.test(u)) {
-    kind = 'tiktok'
-    b64 = env.TIKTOK_COOKIES_B64
-  } else {
-    kind = 'instagram'
-    b64 = env.INSTAGRAM_COOKIES_B64
-  }
-  if (!b64) return null
-  if (cookieCache[kind]) return cookieCache[kind]
+// ── Cookie loading ────────────────────────────────────────────────────────
+// Cookie jars (especially TikTok's ~500KB) are too large for Render env vars
+// ("argument list too long"). Preferred source is a PRIVATE Supabase Storage
+// bucket; we download once to /tmp and cache the path. Falls back to the legacy
+// base64 env var for small Instagram jars.
+const cookieCache = {} // kind → /tmp path
+
+async function downloadCookiesFromBucket(kind, bucketPath) {
+  const bucket = env.SCRAPER_COOKIES_BUCKET || 'scraper-cookies'
   try {
-    const p = path.join(os.tmpdir(), `checkam-${kind}-cookies.txt`)
-    const decoded = Buffer.from(b64, 'base64').toString('utf8')
-    const expected = kind === 'tiktok' ? 'tiktok.com' : 'instagram.com'
-    if (!decoded.includes(expected)) {
-      logger.warn({ kind, expected }, `${kind.toUpperCase()}_COOKIES_B64 decoded content has no ${expected} entries — yt-dlp may still fail`)
+    const { data, error } = await supabase.storage.from(bucket).download(bucketPath)
+    if (error || !data) {
+      logger.error({ err: error?.message, kind, bucket, bucketPath }, 'cookies download from storage failed')
+      return null
     }
-    fs.writeFileSync(p, decoded, { mode: 0o600 })
-    cookieCache[kind] = p
-    logger.info({ kind, path: p }, `${kind} cookies file initialised`)
+    const buf = Buffer.from(await data.arrayBuffer())
+    const expected = kind === 'tiktok' ? 'tiktok.com' : 'instagram.com'
+    if (!buf.toString('utf8', 0, Math.min(buf.length, 8192)).includes(expected)) {
+      logger.warn({ kind, expected }, 'downloaded cookies file has no expected domain entries near the top — may still fail')
+    }
+    const p = path.join(os.tmpdir(), `checkam-${kind}-cookies.txt`)
+    fs.writeFileSync(p, buf, { mode: 0o600 })
+    logger.info({ kind, bytes: buf.length, path: p }, 'cookies downloaded from Supabase Storage')
     return p
   } catch (err) {
-    logger.error({ err: err.message, kind }, 'failed to write cookies file')
+    logger.error({ err: err.message, kind }, 'cookies storage download threw')
     return null
   }
+}
+
+async function getCookiesFile(forUrl) {
+  const u = (forUrl || '').toLowerCase()
+  const kind = /tiktok\.com/.test(u) ? 'tiktok' : 'instagram'
+  if (cookieCache[kind] && fs.existsSync(cookieCache[kind])) return cookieCache[kind]
+
+  // Priority 1 — Supabase Storage bucket path.
+  const bucketPath = kind === 'tiktok'
+    ? env.TIKTOK_COOKIES_BUCKET_PATH
+    : env.INSTAGRAM_COOKIES_BUCKET_PATH
+  if (bucketPath) {
+    const p = await downloadCookiesFromBucket(kind, bucketPath)
+    if (p) { cookieCache[kind] = p; return p }
+  }
+
+  // Priority 2 — legacy base64 env var (only viable for small IG jars).
+  const b64 = kind === 'tiktok' ? env.TIKTOK_COOKIES_B64 : env.INSTAGRAM_COOKIES_B64
+  if (b64) {
+    try {
+      const p = path.join(os.tmpdir(), `checkam-${kind}-cookies.txt`)
+      fs.writeFileSync(p, Buffer.from(b64, 'base64').toString('utf8'), { mode: 0o600 })
+      cookieCache[kind] = p
+      logger.info({ kind, path: p }, `${kind} cookies file initialised from b64 env`)
+      return p
+    } catch (err) {
+      logger.error({ err: err.message, kind }, 'failed to write cookies from b64')
+    }
+  }
+  return null
+}
+
+// ── TikTok rate limiting ──────────────────────────────────────────────────
+// TikTok aggressively rate-limits + captchas bot traffic. Enforce a minimum
+// 60s gap between ANY two TikTok-bound requests, plus 10-30s random jitter so
+// the cadence looks human. In-memory (single Render instance) — best-effort.
+let lastTikTokAt = 0
+const TIKTOK_MIN_GAP_MS = 60000
+
+async function throttleTikTok(url) {
+  if (!/tiktok\.com/i.test(url || '')) return
+  if (lastTikTokAt > 0) {
+    const jitter = 10000 + Math.floor(Math.random() * 20001) // 10–30s
+    const minGap = TIKTOK_MIN_GAP_MS + jitter
+    const elapsed = Date.now() - lastTikTokAt
+    if (elapsed < minGap) {
+      const wait = minGap - elapsed
+      logger.info({ wait_ms: wait, url: url.slice(0, 80) }, 'throttling TikTok request (rate limit + jitter)')
+      await new Promise((r) => setTimeout(r, wait))
+    }
+  }
+  lastTikTokAt = Date.now()
 }
 
 // Resolve short / share URLs (vt.tiktok.com, fb.watch, t.co) to their canonical
@@ -50,6 +101,7 @@ async function resolveShortUrl(url) {
   if (!url) return url
   // Only short hosts need resolution; full URLs already canonical.
   if (!/(vt\.tiktok\.com|fb\.watch|t\.co|bit\.ly|vm\.tiktok\.com)/i.test(url)) return url
+  await throttleTikTok(url)
   try {
     const controller = new AbortController()
     const t = setTimeout(() => controller.abort(), 10000)
@@ -108,8 +160,10 @@ async function downloadWithYtdlp(url, tmpDir) {
     '--add-header', 'Accept-Language:en-US,en;q=0.9'
   ]
 
-  const cookies = getCookiesFilePath(url)
+  const cookies = await getCookiesFile(url)
   if (cookies) args.push('--cookies', cookies)
+
+  await throttleTikTok(url)
 
   try {
     const { stderr } = await execFileP('yt-dlp', args, { timeout: 90000, cwd: tmpDir })
@@ -197,6 +251,7 @@ async function getAudioDuration(filePath) {
 
 async function scrapeOgImages(url) {
   try {
+    await throttleTikTok(url)
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 15000)
     const res = await fetch(url, {
@@ -398,6 +453,7 @@ async function scrapeAccountMetadata({ url, handle, platform }) {
 
   for (const profileUrl of candidateUrls) {
     try {
+      await throttleTikTok(profileUrl)
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 15000)
       const res = await fetch(profileUrl, {

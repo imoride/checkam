@@ -36,10 +36,19 @@ const schema = z.object({
 
   // Base64-encoded Netscape cookies.txt from a logged-in Instagram session.
   // Without this, yt-dlp cannot download Instagram Reels (anonymous downloads blocked).
+  // NOTE: large cookie files (>256KB) exceed Render's env var limit — use the
+  // bucket-path vars below instead.
   INSTAGRAM_COOKIES_B64: z.string().optional(),
   // Same pattern for TikTok — short URLs often need an authenticated cookie
   // jar to bypass the "captcha required" interstitial.
   TIKTOK_COOKIES_B64: z.string().optional(),
+
+  // Preferred: store cookies.txt in a PRIVATE Supabase Storage bucket and point
+  // these at the object path. Avoids the env-var size limit entirely (TikTok
+  // cookie jars are ~500KB). The runtime downloads + caches them in /tmp.
+  SCRAPER_COOKIES_BUCKET: z.string().default('scraper-cookies'),
+  TIKTOK_COOKIES_BUCKET_PATH: z.string().optional(),
+  INSTAGRAM_COOKIES_BUCKET_PATH: z.string().optional(),
 
   JWT_SECRET: z.string().min(32),
   ADMIN_PASSWORD_SALT: z.string().min(8),

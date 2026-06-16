@@ -58,6 +58,14 @@ services:
         sync: false
       - key: TIKTOK_COOKIES_B64
         sync: false
+      # Preferred cookie source — path inside the private scraper-cookies bucket.
+      # Large cookie jars (TikTok ~500KB) exceed Render's env var size limit.
+      - key: SCRAPER_COOKIES_BUCKET
+        value: scraper-cookies
+      - key: TIKTOK_COOKIES_BUCKET_PATH
+        sync: false
+      - key: INSTAGRAM_COOKIES_BUCKET_PATH
+        sync: false
 
   - type: worker
     name: checkam-worker
@@ -146,6 +154,18 @@ services:
           name: checkam-api
           type: web
           envVarKey: TIKTOK_COOKIES_B64
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: SCRAPER_COOKIES_BUCKET
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: TIKTOK_COOKIES_BUCKET_PATH
+      - fromService:
+          name: checkam-api
+          type: web
+          envVarKey: INSTAGRAM_COOKIES_BUCKET_PATH
       - key: NODE_ENV
         value: production
 
