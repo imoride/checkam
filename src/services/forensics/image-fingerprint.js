@@ -49,14 +49,21 @@ async function compute(images = []) {
   const fingerprints = []
   for (const img of images) {
     try {
-      const buf = img.buffer || img
-      if (!Buffer.isBuffer(buf)) continue
+      // CRITICAL: check raw Buffer FIRST. A Node Buffer also exposes a `.buffer`
+      // property (its underlying ArrayBuffer), so `img.buffer || img` would pick
+      // the ArrayBuffer for raw Buffers and fail Buffer.isBuffer() — silently
+      // skipping every image. The pipeline passes raw Buffers (ffmpeg frames +
+      // og:image fetches), so this skipped 100% of images → 0 fingerprints ever.
+      let buf
+      if (Buffer.isBuffer(img)) buf = img
+      else if (img && Buffer.isBuffer(img.buffer)) buf = img.buffer
+      else continue
       const meta = await sharp(buf).metadata().catch(() => ({}))
       const { phash, dhash } = await fingerprint(buf)
       fingerprints.push({
         phash, dhash,
         width: meta.width, height: meta.height,
-        source_url: img.url || null
+        source_url: (img && img.url) || null
       })
     } catch (err) {
       logger.error({ err: err.message }, 'image fingerprint failed')

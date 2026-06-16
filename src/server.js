@@ -109,7 +109,23 @@ async function logStartupHealth() {
     if (!ytdlp)  warnings.push('yt-dlp NOT installed — social URL video downloads will fail.')
     if (!ffmpeg) warnings.push('ffmpeg NOT installed — frame & audio extraction will fail.')
     if (!fpcalc) warnings.push('fpcalc (libchromaprint-tools) NOT installed — audio fingerprint will fall back to weak hash.')
-    logger.info({ ytdlp, ffmpeg, fpcalc }, 'media binary availability')
+
+    // Actively fingerprint a tiny generated image so we KNOW image pHash works
+    // end-to-end on this instance (catches sharp load failures AND code bugs).
+    let imageFpOk = false
+    try {
+      const sharp = require('sharp')
+      const raw = Buffer.alloc(16 * 16 * 3)
+      for (let i = 0; i < raw.length; i++) raw[i] = (i * 37) % 256
+      const probeJpeg = await sharp(raw, { raw: { width: 16, height: 16, channels: 3 } }).jpeg().toBuffer()
+      const fp = await require('./services/forensics/image-fingerprint').compute([probeJpeg])
+      imageFpOk = fp.confidence === 100 && fp.value.length === 1
+    } catch (e) {
+      logger.error({ err: e.message }, 'image fingerprint probe threw')
+    }
+    if (!imageFpOk) warnings.push('Image fingerprinting BROKEN — sharp failed to load or compute returned empty. Image pHash matching is disabled.')
+
+    logger.info({ ytdlp, ffmpeg, fpcalc, imageFpOk }, 'media binary availability')
   } catch (err) {
     logger.error({ err: err.message }, 'failed to probe media binaries')
   }
