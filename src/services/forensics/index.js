@@ -14,6 +14,7 @@ const crossPlatform = require('./cross-platform-discovery')
 const price = require('./price-extractor')
 const { transcribe } = require('../ai/whisper')
 const { extractText } = require('../ai/vision')
+const { extractHandleFromOCR } = require('./screenshot-handle')
 const logger = require('../../utils/logger')
 
 async function runAll(input = {}) {
@@ -76,6 +77,19 @@ async function runAll(input = {}) {
   // listing's text (forwarded videos have no WhatsApp caption of their own).
   out.ocr = { signal_type: 'ocr', value: ocrText || null, confidence: ocrText ? 100 : 0 }
   out.effective_text = effectiveText
+
+  // When no handle was provided (forwarded screenshot with no URL), try to
+  // extract the agent's social handle from the IG/TikTok/FB chrome visible in
+  // the OCR text. If found, the processor passes it to upsertAgentAndListing
+  // so handleExactMatch can score against the existing agent in DB — fixing the
+  // owerriagent-screenshot → NEW_LISTING regression.
+  if (!input.handle && ocrText) {
+    const parsed = extractHandleFromOCR(ocrText)
+    if (parsed) {
+      logger.info({ handle: parsed.handle, platform_guess: parsed.platformGuess }, 'extracted handle from screenshot OCR')
+      out.screenshot_handle = { signal_type: 'screenshot_handle', value: parsed.handle, confidence: 70 }
+    }
+  }
 
   // Cross-platform discovery — fan out across IG/TikTok/X/FB for the same handle.
   out.cross_platform = await crossPlatform.discover({

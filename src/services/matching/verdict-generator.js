@@ -96,6 +96,21 @@ async function rentalStatusBanner(listingId) {
   )
 }
 
+// ---------- Shared source-report helpers ----------
+
+// Signal-count block shown at the top of every free-preview report.
+function signalsBlock(stats = {}) {
+  const { matchingListings = 0, uniqueAgents = 0, phonesFound = 0 } = stats
+  const hasMatches = matchingListings > 0 || phonesFound > 0
+  const verb = hasMatches ? 'found' : 'checked'
+  return (
+    `📡 Signals ${verb}:\n` +
+    `   • ${matchingListings} matching listing${matchingListings !== 1 ? 's' : ''}\n` +
+    `   • ${uniqueAgents} matching account${uniqueAgents !== 1 ? 's' : ''}\n` +
+    `   • ${phonesFound} phone number${phonesFound !== 1 ? 's' : ''} found\n`
+  )
+}
+
 // ---------- Free-preview verdicts (masked) ----------
 
 function knownScammerVerdict(scammer) {
@@ -286,7 +301,7 @@ function revealMessage(agents) {
 //   A) user IS the original poster      → VERIFIED_ORIGINAL
 //   B) user is a RE-POSTER (later)       → SUSPICIOUS_REPOST
 //   C) no meaningful candidate match     → NEW_LISTING
-async function generate({ candidates = [], submission = {}, scammer = null, listingId = null, userAgentId = null, signals = null, url = null } = {}) {
+async function generate({ candidates = [], submission = {}, scammer = null, listingId = null, userAgentId = null, signals = null, url = null, stats = {} } = {}) {
   if (scammer?.is_scammer) return knownScammerVerdict(scammer)
 
   const banner = await rentalStatusBanner(listingId)
@@ -322,7 +337,8 @@ async function generate({ candidates = [], submission = {}, scammer = null, list
       linkedAgents: enrichedLinks,
       linkEvidence: linkage.linkedAgents,
       sharedPhone: linkage.primarySharedPhone,
-      submission
+      submission,
+      stats
     })
     if (banner) verdict.message = banner + verdict.message
     return verdict
@@ -360,7 +376,8 @@ async function generate({ candidates = [], submission = {}, scammer = null, list
           first_seen_source: 'property_fingerprint',
           match_signal: propertyOriginal.signal
         },
-        submission
+        submission,
+        stats
       })
       if (banner) verdict.message = banner + verdict.message
       return verdict
@@ -376,9 +393,9 @@ async function generate({ candidates = [], submission = {}, scammer = null, list
 
   if (!topExternal || topExternal.score < 30) {
     if (userAgent && userAgent.listings_count > 1) {
-      verdict = verifiedOriginalVerdict({ userAgent, submission })
+      verdict = verifiedOriginalVerdict({ userAgent, submission, stats })
     } else {
-      verdict = newListingVerdict({ userAgent, submission })
+      verdict = newListingVerdict({ userAgent, submission, stats })
     }
   } else {
     const enrichedTop = { ...topExternal, ...(await enrichAgent(topExternal.agent_id) || {}) }
@@ -386,9 +403,9 @@ async function generate({ candidates = [], submission = {}, scammer = null, list
     const otherFirst = enrichedTop.first_seen ? new Date(enrichedTop.first_seen).getTime() : Infinity
 
     if (userFirst <= otherFirst) {
-      verdict = verifiedOriginalVerdict({ userAgent, submission })
+      verdict = verifiedOriginalVerdict({ userAgent, submission, stats })
     } else {
-      verdict = suspiciousRepostVerdict({ userAgent, originalPoster: enrichedTop, submission })
+      verdict = suspiciousRepostVerdict({ userAgent, originalPoster: enrichedTop, submission, stats })
     }
   }
 
@@ -397,31 +414,36 @@ async function generate({ candidates = [], submission = {}, scammer = null, list
 }
 
 // CASE A: user-submitted agent is the original or earliest poster.
-function verifiedOriginalVerdict({ userAgent, submission }) {
+function verifiedOriginalVerdict({ userAgent, submission, stats = {} }) {
   const isPlaceholder = !userAgent || userAgent.is_placeholder
-  const handleLine = isPlaceholder
-    ? 'source handle could not be verified'
-    : `This agent (${maskName(userAgent.name)}) is the FIRST to post this property.`
-
   const firstSeen = userAgent?.first_seen ? relativeDate(userAgent.first_seen) : 'today'
   const firstSeenLabel = userAgent?.first_seen_source === 'platform' ? 'on platform' : 'on CheckAm'
-  const platforms = userAgent?.platforms?.length ? platformsLine(userAgent.platforms) : 'this platform'
+  const platforms = userAgent?.platforms?.length ? platformsLine(userAgent.platforms) : 'unknown platform'
   const phone = userAgent?.phones?.[0] || '—'
-
   const score = Number.isFinite(userAgent?.trust_score) ? userAgent.trust_score : null
   const trustLine = score != null
-    ? `🛡️ Trust score: ${score}/100 — ${trustTier(score).emoji} ${trustTier(score).label}\n`
+    ? `   🛡️ Trust score: ${score}/100 ${trustTier(score).emoji}\n`
     : ''
 
+  const sourceBlock = isPlaceholder
+    ? '📌 Earliest Known Source:\n   Agent: Unidentified (no handle extracted)\n   Platform: WhatsApp (forwarded)\n'
+    : (
+      '📌 Earliest Known Source:\n' +
+      `   Agent: ${maskName(userAgent.name)} (this source)\n` +
+      `   Platform: ${platforms}\n` +
+      `   First seen ${firstSeenLabel}: ${firstSeen}\n` +
+      `   Phone: ${maskPhone(phone)}\n` +
+      trustLine
+    )
+
   const body =
-    '✅ VERIFIED ORIGINAL POSTER\n\n' +
-    `${handleLine}\n\n` +
-    `📅 First seen ${firstSeenLabel}: ${firstSeen}\n` +
+    '🔍 PROPERTY SOURCE REPORT\n\n' +
+    'Confidence: 95%\n\n' +
+    signalsBlock(stats) + '\n' +
+    sourceBlock + '\n' +
+    '📊 Source Chain: Original posting — no prior history\n\n' +
     priceBlock(submission) +
-    `📍 Found on: ${platforms}\n` +
-    `📞 Phone (from bio): ${maskPhone(phone)}\n` +
-    trustLine +
-    '\n✅ Safer to proceed — but still verify in person.\n\n' +
+    '\n✅ This appears to be the original poster. Safer to proceed — verify in person.\n\n' +
     '🛡️ SAFETY:\n' +
     '✓ Inspect in daylight\n' +
     '✓ Bring someone with you\n' +
@@ -441,45 +463,57 @@ function verifiedOriginalVerdict({ userAgent, submission }) {
 }
 
 // CASE B: user-submitted agent posted AFTER somebody else — likely re-poster.
-function suspiciousRepostVerdict({ userAgent, originalPoster, submission }) {
-  const userHandle = userAgent?.is_placeholder ? 'an unverified source' : (userAgent?.name || 'this agent')
-  const origHandle = originalPoster?.is_placeholder ? 'an earlier unverified source' : (originalPoster?.name || 'another agent')
-  const userFirstLabel = userAgent?.first_seen_source === 'platform' ? 'on platform' : 'on CheckAm'
+function suspiciousRepostVerdict({ userAgent, originalPoster, submission, stats = {} }) {
   const origFirstLabel = originalPoster?.first_seen_source === 'platform' ? 'on platform'
     : (originalPoster?.first_seen_source === 'property_fingerprint' ? 'in our records' : 'on CheckAm')
-  const userFirst = userAgent?.first_seen ? relativeDate(userAgent.first_seen) : 'recently'
   const origFirst = originalPoster?.first_seen ? relativeDate(originalPoster.first_seen) : 'earlier'
+  const origPlatforms = originalPoster?.platforms?.length ? platformsLine(originalPoster.platforms) : 'unknown platform'
   const origPrice = originalPoster?.first_price ? NAIRA_DIRECT(originalPoster.first_price) : 'unknown'
   const userPrice = submission?.price ? NAIRA_DIRECT(submission.price) : null
   const markup = (originalPoster?.first_price && submission?.price)
     ? submission.price - originalPoster.first_price
     : null
+  const confidence = Math.min(95, Math.max(30, originalPoster?.score || 60))
 
-  // Mask only real handles. Placeholder labels are already generic — never
-  // run them through maskName or they leak as "ins*** u***".
-  const userTag = userAgent?.is_placeholder ? userHandle : maskName(userHandle)
-  const origTag = originalPoster?.is_placeholder ? origHandle : maskName(origHandle)
+  // Mask only real handles — placeholder labels already generic.
+  const origTag = originalPoster?.is_placeholder ? 'Unidentified source' : maskName(originalPoster?.name || 'another agent')
+  const userTag = userAgent?.is_placeholder ? 'this (unverified) source' : maskName(userAgent?.name || 'this agent')
 
-  let body =
-    '⚠️ SUSPICIOUS — RE-POSTED LISTING\n\n' +
-    `You're looking at: ${userTag}\n` +
-    `But original poster was: ${origTag}\n\n` +
-    `📅 They posted first ${origFirstLabel}: ${origFirst}\n` +
-    `📅 ${userTag} posted ${userFirstLabel}: ${userFirst}\n` +
-    `💰 Original price: ${origPrice}\n`
-  if (userPrice) body += `💰 ${userTag} shown price: ${userPrice}\n`
+  const chainDepth = stats.chainDepth || 2
+  const origTrustLine = Number.isFinite(originalPoster?.trust_score)
+    ? `   🛡️ Trust score: ${originalPoster.trust_score}/100 ${trustTier(originalPoster.trust_score).emoji}\n`
+    : ''
+
+  let sourceBlock =
+    '📌 Earliest Known Source:\n' +
+    `   Agent: ${origTag}\n` +
+    `   Platform: ${origPlatforms}\n` +
+    `   First seen ${origFirstLabel}: ${origFirst}\n` +
+    `   Phone: ${maskPhone(originalPoster?.phones?.[0])}\n` +
+    (originalPoster?.first_price ? `   Original price: ${origPrice}\n` : '') +
+    origTrustLine
+
+  let chainLine = `📊 Source Chain: ${chainDepth} account${chainDepth !== 1 ? 's' : ''} posted this property\n`
+  chainLine += `   ↳ Re-posted by: ${userTag} (this source)\n`
   if (markup && markup > 0) {
-    body += `📈 Markup: ${NAIRA_DIRECT(markup)} above the original\n`
+    chainLine += `   ↳ Markup above original: ${NAIRA_DIRECT(markup)}\n`
   }
-  body +=
-    `\n⚠️ Contact ${origTag} directly instead — re-posters often inflate prices or never deliver.\n\n` +
+
+  const body =
+    '🔍 PROPERTY SOURCE REPORT\n\n' +
+    `Confidence: ${confidence}%\n\n` +
+    signalsBlock(stats) + '\n' +
+    sourceBlock + '\n' +
+    chainLine + '\n' +
+    (userPrice ? `💰 Price you were shown: ${userPrice}\n\n` : '') +
+    `⚠️ The source you're looking at appears to be a re-poster. Contact ${origTag} directly — re-posters often inflate prices or never deliver.\n\n` +
     '━━━━━━━━━━━━━━━━━━\n' +
     `🔓 Reveal both contacts for ${NAIRA(env.MULTI_CANDIDATE_UNLOCK_PRICE_KOBO)}: Reply REVEAL\n` +
     '🔙 Reply MENU to return'
 
   return {
     verdict_type: 'SUSPICIOUS_REPOST',
-    confidence: originalPoster?.score || 60,
+    confidence,
     requires_payment: true,
     unlock_price_kobo: env.MULTI_CANDIDATE_UNLOCK_PRICE_KOBO,
     agents: [originalPoster, userAgent].filter(Boolean),
@@ -488,28 +522,40 @@ function suspiciousRepostVerdict({ userAgent, originalPoster, submission }) {
 }
 
 // CASE C: nothing earlier in our DB. Either truly first or first to reach us.
-function newListingVerdict({ userAgent }) {
-  const tag = userAgent?.is_placeholder || !userAgent?.name
-    ? 'the source handle (could not be verified)'
-    : maskName(userAgent.name)
+function newListingVerdict({ userAgent, submission, stats = {} }) {
+  const isPlaceholder = !userAgent || userAgent.is_placeholder
+  const platforms = userAgent?.platforms?.length ? platformsLine(userAgent.platforms) : 'WhatsApp (forwarded)'
+  const agentLabel = isPlaceholder ? 'Unidentified (no handle extracted)' : maskName(userAgent.name)
+
+  const sourceBlock =
+    '📌 Source:\n' +
+    `   Agent: ${agentLabel}\n` +
+    `   Platform: ${platforms}\n` +
+    '   First seen: today\n'
+
+  const body =
+    '🔍 PROPERTY SOURCE REPORT\n\n' +
+    'Confidence: —\n\n' +
+    signalsBlock(stats) + '\n' +
+    sourceBlock + '\n' +
+    '📊 Source Chain: No prior history\n\n' +
+    priceBlock(submission) +
+    '\n✅ No repost history found. May be a genuine first listing or one that only circulated privately.\n' +
+    "   Saved fingerprint — if anyone else posts this property, I'll detect them.\n\n" +
+    '🛡️ SAFETY:\n' +
+    '✓ Inspect in person, in daylight\n' +
+    '✓ Bring someone with you\n' +
+    '✓ Never pay deposit before meeting landlord\n' +
+    "✓ Verify landlord's identity matches deed\n\n" +
+    'Reply REPORT if you confirm this is a scam.\n' +
+    '🔙 Reply MENU to return'
+
   return {
     verdict_type: 'NEW_LISTING',
     confidence: 0,
     requires_payment: false,
     agents: userAgent ? [userAgent] : [],
-    message: appendFooter(
-      '🆕 NEW LISTING\n\n' +
-      "This property hasn't appeared in our database before.\n\n" +
-      `We can't yet verify if ${tag} is the original poster — they may simply be the first to reach us.\n\n` +
-      '🛡️ SAFETY:\n' +
-      '✓ Inspect in person, in daylight\n' +
-      '✓ Bring someone with you\n' +
-      '✓ Never pay deposit before meeting landlord\n' +
-      "✓ Verify landlord's identity matches deed\n\n" +
-      "Saved this property's fingerprint. If anyone else posts it, I'll detect them.\n\n" +
-      'Reply REPORT if you confirm this is a scam.',
-      'menu_only'
-    )
+    message: body
   }
 }
 
@@ -517,7 +563,7 @@ function newListingVerdict({ userAgent }) {
 // operating across IG/TikTok/X/FB. Show every handle/platform tuple so the
 // reader can recognise the multi-account pattern as legitimate, not as a
 // re-poster relationship.
-function verifiedCrossPlatformVerdict({ userAgent, linkedAgents = [], linkEvidence = [], sharedPhone, submission }) {
+function verifiedCrossPlatformVerdict({ userAgent, linkedAgents = [], linkEvidence = [], sharedPhone, submission, stats = {} }) {
   // Build the bullet list. Prefer the user's first slot, then the linked
   // agents sorted by earliest first_seen so the senior account leads.
   const everyone = [userAgent, ...linkedAgents].filter(Boolean)
@@ -578,16 +624,18 @@ function verifiedCrossPlatformVerdict({ userAgent, linkedAgents = [], linkEviden
     : ''
 
   const body =
-    '✅ VERIFIED — SAME AGENT ACROSS PLATFORMS\n\n' +
-    'This operator is active on multiple platforms with matching contacts:\n' +
-    bullets + '\n\n' +
-    proofLine + '\n' +
-    `📅 First seen ${firstSeenLabel}: ${firstSeen}\n` +
-    priceBlock(submission) +
+    '🔍 PROPERTY SOURCE REPORT\n\n' +
+    'Confidence: 95%\n\n' +
+    signalsBlock(stats) + '\n' +
+    '📌 Earliest Known Source:\n' +
+    `   ${proofLine}\n` +
+    `   First seen ${firstSeenLabel}: ${firstSeen}\n` +
     trustLine +
+    '\n📊 Source Chain: Same operator across platforms\n' +
+    bullets + '\n\n' +
+    priceBlock(submission) +
     fullyStamp +
-    '\n✓ This is a normal multi-platform operator, not a re-poster.\n' +
-    '✓ Safer to proceed — but still verify in person.\n\n' +
+    '\n✅ This is the same operator on multiple platforms — not a re-poster. Safer to proceed.\n\n' +
     '🛡️ SAFETY:\n' +
     '✓ Inspect in daylight\n' +
     '✓ Bring someone with you\n' +

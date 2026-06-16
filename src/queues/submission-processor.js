@@ -86,9 +86,16 @@ async function processSubmission(job) {
     //     Without this, the fingerprints persist with agent_id=null and the
     //     matcher's addScore() silently drops every row — the core bug that
     //     caused identical URL re-submissions to return NEW LISTING.
+    //
+    // When the user submits a screenshot with no URL, the OCR of the IG/TikTok
+    // chrome may have recovered the agent handle (e.g. "owerriagent"). Prefer
+    // that over falling through to a __media: phantom agent so handleExactMatch
+    // can score against the existing agent record in DB.
+    const effectiveHandle = resolved.handle || signals.screenshot_handle?.value || null
+    const effectivePlatform = resolved.platform || (signals.screenshot_handle?.value ? null : null)
     const { agent_id: upsertedAgentId, listing_id: upsertedListingId } = await upsertAgentAndListing({
-      handle: resolved.handle,
-      platform: resolved.platform,
+      handle: effectiveHandle,
+      platform: effectivePlatform,
       url,
       // Forwarded videos have no WhatsApp caption — fall back to the burned-in
       // overlay text recovered by frame OCR so the listing record keeps the ad copy.
@@ -141,11 +148,19 @@ async function processSubmission(job) {
     }
 
     // 5. Standard candidate matching.
-    const candidates = scammer ? [] : await findMatches(signals, {
-      url,
-      handle: resolved.handle,
-      platform: resolved.platform
-    })
+    const matchResult = scammer ? { candidates: [], stats: { totalMatches: 0, topScore: 0 } }
+      : await findMatches(signals, {
+        url,
+        handle: effectiveHandle,
+        platform: effectivePlatform
+      })
+    const candidates = matchResult.candidates
+    const reportStats = {
+      matchingListings: matchResult.stats.totalMatches,
+      uniqueAgents: matchResult.stats.totalMatches,
+      phonesFound: (signals.phone?.value || []).length,
+      chainDepth: matchResult.candidates.length
+    }
 
     // 5b. Run identity linker ONCE so trust-score and verdict both reuse it.
     let linkage = { linkedAgents: [], hasScammerLink: false, scammerEvidence: null }
@@ -180,7 +195,8 @@ async function processSubmission(job) {
       listingId: upsertedListingId || signals.posting_metadata?.value?.listing_id || null,
       userAgentId: upsertedAgentId,
       signals,
-      url
+      url,
+      stats: reportStats
     })
     if (statusWarning) verdict.message = statusWarning + verdict.message
 

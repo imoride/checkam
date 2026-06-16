@@ -287,7 +287,13 @@ async function findMatches(signals, ctx = {}) {
     top_signals: ranked[0]?.matching_signals || {}
   }, 'candidate finder ranked')
 
-  return ranked
+  return {
+    candidates: ranked,
+    stats: {
+      totalMatches: map.size,
+      topScore: ranked[0]?.score || 0
+    }
+  }
 }
 
 module.exports = { findMatches, WEIGHTS, addScore, jaccard }
