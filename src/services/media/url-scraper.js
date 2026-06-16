@@ -74,21 +74,28 @@ async function getCookiesFile(forUrl) {
 }
 
 // ── TikTok rate limiting ──────────────────────────────────────────────────
-// TikTok aggressively rate-limits + captchas bot traffic. Enforce a minimum
-// 60s gap between ANY two TikTok-bound requests, plus 10-30s random jitter so
-// the cadence looks human. In-memory (single Render instance) — best-effort.
+// Light cross-submission spacing so we don't hammer TikTok from one IP.
+//
+// CRITICAL: this is applied ONLY to the actual video download (the ban-prone
+// call) — NEVER to the cheap short-url / OG-image / profile sub-requests. The
+// original version throttled all four, and because the gap was shared state,
+// a SINGLE submission serialized 3–4 × ~80s waits (resolve → OG → download →
+// profile) = ~330s, blowing past the 120s media-resolve budget and timing out
+// every TikTok submission. The wait is also hard-capped so it can never again
+// exceed the budget on its own.
 let lastTikTokAt = 0
-const TIKTOK_MIN_GAP_MS = 60000
+const TIKTOK_MIN_GAP_MS = 10000   // 10s baseline spacing between downloads
+const TIKTOK_MAX_WAIT_MS = 20000  // never block a single submission > 20s
 
 async function throttleTikTok(url) {
   if (!/tiktok\.com/i.test(url || '')) return
   if (lastTikTokAt > 0) {
-    const jitter = 10000 + Math.floor(Math.random() * 20001) // 10–30s
+    const jitter = Math.floor(Math.random() * 8000) // 0–8s so it looks human
     const minGap = TIKTOK_MIN_GAP_MS + jitter
     const elapsed = Date.now() - lastTikTokAt
     if (elapsed < minGap) {
-      const wait = minGap - elapsed
-      logger.info({ wait_ms: wait, url: url.slice(0, 80) }, 'throttling TikTok request (rate limit + jitter)')
+      const wait = Math.min(minGap - elapsed, TIKTOK_MAX_WAIT_MS)
+      logger.info({ wait_ms: wait, url: url.slice(0, 80) }, 'throttling TikTok download')
       await new Promise((r) => setTimeout(r, wait))
     }
   }
@@ -101,7 +108,6 @@ async function resolveShortUrl(url) {
   if (!url) return url
   // Only short hosts need resolution; full URLs already canonical.
   if (!/(vt\.tiktok\.com|fb\.watch|t\.co|bit\.ly|vm\.tiktok\.com)/i.test(url)) return url
-  await throttleTikTok(url)
   try {
     const controller = new AbortController()
     const t = setTimeout(() => controller.abort(), 10000)
@@ -251,7 +257,6 @@ async function getAudioDuration(filePath) {
 
 async function scrapeOgImages(url) {
   try {
-    await throttleTikTok(url)
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), 15000)
     const res = await fetch(url, {
@@ -453,7 +458,6 @@ async function scrapeAccountMetadata({ url, handle, platform }) {
 
   for (const profileUrl of candidateUrls) {
     try {
-      await throttleTikTok(profileUrl)
       const controller = new AbortController()
       const timeout = setTimeout(() => controller.abort(), 15000)
       const res = await fetch(profileUrl, {
