@@ -21,6 +21,12 @@ const ERROR_TIMEOUT_MS = 120000
 async function processSubmission(job) {
   const { user_phone, message_type, content, message_id } = job.data
   let { url } = job.data
+  // The agent's phone, supplied by the user up-front in the CHECK flow. This is
+  // the strongest identity signal — it tells us WHICH agent the user is looking
+  // at, so we can decide if that source is the original poster (CASE A, free)
+  // or a re-poster of someone else's property (CASE B, paywalled).
+  const { normalizeNigerianPhone } = require('../utils/crypto')
+  const agentPhone = job.data.agent_phone ? normalizeNigerianPhone(job.data.agent_phone) : null
   const user_hash = hashPhone(user_phone)
   const startedAt = Date.now()
 
@@ -80,6 +86,21 @@ async function processSubmission(job) {
     if (timedOut) {
       logger.warn({ message_id, elapsed: Date.now() - startedAt }, 'submission timed out during forensics')
       return { submission_id: null, verdict_type: 'TIMEOUT', confidence: 0 }
+    }
+
+    // 2a. Fold the user-provided agent phone into the phone signal. It feeds
+    //     phoneMatches (candidate-finder), identity-linker and the listing's
+    //     agent_phones — and is the key signal for the CASE A vs CASE B split.
+    if (agentPhone) {
+      const phones = new Set(signals.phone?.value || [])
+      phones.add(agentPhone)
+      signals.phone = {
+        ...(signals.phone || { signal_type: 'phone' }),
+        value: [...phones],
+        confidence: 100,
+        user_provided: agentPhone
+      }
+      logger.info({ agentPhone }, 'injected user-provided agent phone into signals')
     }
 
     // 2b. Upsert agent + listing so signals can be tagged with their IDs.
@@ -196,7 +217,8 @@ async function processSubmission(job) {
       userAgentId: upsertedAgentId,
       signals,
       url,
-      stats: reportStats
+      stats: reportStats,
+      userProvidedPhone: agentPhone
     })
     if (statusWarning) verdict.message = statusWarning + verdict.message
 

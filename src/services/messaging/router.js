@@ -9,6 +9,7 @@ const supabase = require('../../config/supabase')
 const env = require('../../config/env')
 const find = require('../find/find-search')
 const { initializeFindUnlock } = require('../payment/paystack-init')
+const phoneExtractor = require('../forensics/phone-extractor')
 
 const FLOWS = {
   DETECT: 'detect',
@@ -37,8 +38,8 @@ async function sendIntro(to, body) {
 }
 
 async function startDetect(to) {
-  await session.patch(to, { flow: FLOWS.DETECT, step: 'awaiting_content' })
-  await sendIntro(to, menus.DETECT_INTRO)
+  await session.patch(to, { flow: FLOWS.DETECT, step: 'awaiting_phone', agent_phone: null })
+  await sendIntro(to, menus.DETECT_ASK_PHONE)
 }
 
 async function startFind(to) {
@@ -209,10 +210,14 @@ async function dispatch({ wa_id, message }) {
     if (shortcut === 'how')     return wa.safeSend(wa.sendText, wa_id, menus.HOW_IT_WORKS)
     if (shortcut === 'support') return wa.safeSend(wa.sendText, wa_id, menus.SUPPORT)
 
-    // 4. URL in text → auto-detect (works even without tapping "Check a listing" first).
-    if (URL_REGEX.test(body)) {
-      if (!state || state.flow !== FLOWS.DETECT) await startDetect(wa_id)
-      return enqueueDetectSubmission({ wa_id, message })
+    // 4. URL pasted while NOT already in the CHECK flow. Honour phone-first:
+    //    stash the URL, start CHECK at the phone step, and ask for the agent's
+    //    number. The user can reply SKIP to fall straight through to analysis.
+    if (URL_REGEX.test(body) && (!state || state.flow !== FLOWS.DETECT)) {
+      await session.patch(wa_id, {
+        flow: FLOWS.DETECT, step: 'awaiting_phone', agent_phone: null, pending_url: body.match(URL_REGEX)[0]
+      })
+      return sendIntro(wa_id, menus.DETECT_ASK_PHONE)
     }
 
     // No recognized command and no active flow → show welcome.
@@ -233,23 +238,124 @@ async function dispatch({ wa_id, message }) {
   }
 
   // 6. Active flow handoff.
-  if (state?.flow === FLOWS.DETECT) return enqueueDetectSubmission({ wa_id, message })
+  if (state?.flow === FLOWS.DETECT) return handleDetectStep({ wa_id, message, state })
   if (state?.flow === FLOWS.FIND)   return handleFindStep({ wa_id, message, state })
   if (state?.flow === FLOWS.REPORT) return enqueueReportSubmission({ wa_id, message })
 
   return sendWelcome(wa_id)
 }
 
-async function enqueueDetectSubmission({ wa_id, message }) {
+// Step machine for the CHECK flow: phone → listing → (screenshot ? caption).
+async function handleDetectStep({ wa_id, message, state }) {
+  // ---- STEP 1: awaiting the agent's phone number ----
+  if (state.step === 'awaiting_phone') {
+    if (message.type === 'text') {
+      const body = (message.text?.body || '').trim()
+
+      // SKIP → no phone, advance to the listing step.
+      if (/^skip$/i.test(body)) {
+        await session.patch(wa_id, { agent_phone: null, step: 'awaiting_listing' })
+        // If they already pasted a URL before we asked for the phone, run it now.
+        if (state.pending_url) {
+          return enqueueDetectSubmission({ wa_id, message: urlMessage(state.pending_url), state: { ...state, agent_phone: null } })
+        }
+        return sendIntro(wa_id, menus.DETECT_ASK_LISTING)
+      }
+
+      // A pasted URL instead of a phone → they jumped ahead. Skip phone, analyse.
+      if (URL_REGEX.test(body)) {
+        await session.patch(wa_id, { agent_phone: null, step: 'awaiting_listing' })
+        return enqueueDetectSubmission({ wa_id, message, state: { ...state, agent_phone: null } })
+      }
+
+      // Otherwise try to read a Nigerian number out of the text.
+      const phones = phoneExtractor.findInText(body)
+      if (!phones.length) {
+        return wa.safeSend(wa.sendText, wa_id,
+          "I couldn't read a phone number there. Send it like 0803 123 4567, or reply SKIP.\n\n" +
+          '🔙 Reply MENU to return')
+      }
+      await session.patch(wa_id, { agent_phone: phones[0], step: 'awaiting_listing' })
+      if (state.pending_url) {
+        return enqueueDetectSubmission({ wa_id, message: urlMessage(state.pending_url), state: { ...state, agent_phone: phones[0] } })
+      }
+      return sendIntro(wa_id, menus.DETECT_ASK_LISTING)
+    }
+
+    // They sent media/voice instead of a phone — accept it as the listing,
+    // treat the phone as skipped (Nigerian users often ignore the prompt).
+    await session.patch(wa_id, { agent_phone: null, step: 'awaiting_listing' })
+    return routeListingMessage({ wa_id, message, state: { ...state, agent_phone: null } })
+  }
+
+  // ---- STEP 2: awaiting the listing ----
+  if (state.step === 'awaiting_listing') {
+    return routeListingMessage({ wa_id, message, state })
+  }
+
+  // ---- STEP 3: awaiting the screenshot caption ----
+  if (state.step === 'awaiting_caption') {
+    let caption = null
+    if (message.type === 'text') {
+      const body = (message.text?.body || '').trim()
+      caption = /^done$/i.test(body) ? null : body
+    } else if (message.type === 'image') {
+      // They sent another screenshot instead of a caption — use the newest.
+      await session.patch(wa_id, { pending_image_id: message.image?.id })
+      return wa.safeSend(wa.sendText, wa_id,
+        '📸 Updated to your latest screenshot. Paste the caption text, or reply DONE.')
+    }
+    const imageId = state.pending_image_id
+    return enqueueDetectSubmission({
+      wa_id,
+      message: { type: 'image', id: imageId, image: { id: imageId } },
+      state: { ...state, caption }
+    })
+  }
+
+  // Fallback — unexpected step, restart cleanly.
+  return startDetect(wa_id)
+}
+
+// Decide what to do with a listing message: a screenshot pauses for its caption;
+// everything else (URL, video, voice) goes straight to analysis.
+async function routeListingMessage({ wa_id, message, state }) {
+  if (message.type === 'image') {
+    await session.patch(wa_id, { pending_image_id: message.image?.id, step: 'awaiting_caption' })
+    return sendIntro(wa_id, menus.DETECT_ASK_CAPTION)
+  }
+  if (message.type === 'text' && !URL_REGEX.test(message.text?.body || '')) {
+    return wa.safeSend(wa.sendText, wa_id,
+      "Send me the listing — a link, a screenshot, a video, or a voice note.\n\n" +
+      '🔙 Reply MENU to return')
+  }
+  return enqueueDetectSubmission({ wa_id, message, state })
+}
+
+// Synthesise a text message object carrying a stashed URL.
+function urlMessage(url) {
+  return { type: 'text', text: { body: url } }
+}
+
+async function enqueueDetectSubmission({ wa_id, message, state = {} }) {
   await wa.safeSend(wa.sendText, wa_id, '🔬 Analysing... give me 30 seconds.')
   const content = await extractContent(message)
+
+  // A screenshot caption typed in STEP 3 becomes the listing text so the
+  // price / phone / location extractors can read it even when OCR misses.
+  if (state.caption) content.text = [content.text, state.caption].filter(Boolean).join('\n')
+
   const payload = {
     user_phone: wa_id,
     message_type: message.type,
     message_id: message.id,
     url: content.url || null,
+    agent_phone: state.agent_phone || null,
     content
   }
+
+  // Clear the conversational state so the next message starts fresh.
+  await session.clear(wa_id)
 
   // Process inline — bypasses BullMQ worker to guarantee a verdict is sent.
   // The webhook already acked before reaching here, so this is non-blocking.

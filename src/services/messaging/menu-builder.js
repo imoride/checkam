@@ -38,15 +38,36 @@ const WELCOME_LIST_SECTIONS = [
 // Interactive welcome footer is OPTIONAL (max 60 chars on interactive type).
 const WELCOME_FOOTER = 'Or reply CANCEL anytime to stop'
 
-const DETECT_INTRO = appendFooter(
+// STEP 1 of the CHECK flow — ask for the agent's phone first. The phone is the
+// single strongest signal for deciding whether the source the user is looking
+// at IS the original poster (CASE A, free) or a re-poster (CASE B, paywalled).
+const DETECT_ASK_PHONE = appendFooter(
   '🔍 CHECK A LISTING\n\n' +
-  'Paste the link or forward me:\n' +
-  '• A Facebook / Instagram / TikTok / X URL\n' +
-  '• A screenshot of the listing\n' +
-  '• A property tour video\n' +
-  "• A WhatsApp voice note from the agent\n\n" +
-  "I'll analyse it and tell you everything I find."
+  "What phone number is the agent using?\n" +
+  'Send it like: 0803 123 4567\n\n' +
+  "Reply SKIP if you don't have it yet — I can still analyse the listing."
 )
+
+// STEP 2 — now ask for the listing itself.
+const DETECT_ASK_LISTING = appendFooter(
+  '📥 Now send the listing.\n\n' +
+  'You can send ANY of these:\n' +
+  '• A Facebook / Instagram / TikTok / X link\n' +
+  '• ONE screenshot showing the agent + caption + photos\n' +
+  '• A property tour video\n' +
+  "• A voice note from the agent"
+)
+
+// STEP 3 — only shown when the user sent a screenshot. Ask for the caption so
+// price / phone / location text is recoverable even if OCR misses it.
+const DETECT_ASK_CAPTION = appendFooter(
+  '📸 Got your screenshot.\n\n' +
+  "To analyse it better, also paste the agent's caption / description as text.\n\n" +
+  "Reply DONE if there's no caption to add."
+)
+
+// Kept for backward-compat (any code still importing DETECT_INTRO).
+const DETECT_INTRO = DETECT_ASK_PHONE
 
 const FIND_INTRO = appendFooter(
   '🏠 FIND TRUSTED AGENTS\n\n' +
@@ -122,6 +143,9 @@ module.exports = {
   WELCOME_FOOTER,
   WELCOME_TEXT_FALLBACK,
   DETECT_INTRO,
+  DETECT_ASK_PHONE,
+  DETECT_ASK_LISTING,
+  DETECT_ASK_CAPTION,
   FIND_INTRO,
   REPORT_INTRO,
   HOW_IT_WORKS,
