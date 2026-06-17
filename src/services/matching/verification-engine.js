@@ -165,7 +165,7 @@ async function orchestrate({ phone = null, signals = {}, url = null, ctx = {} } 
     iterations: session.log.length
   }, 'verification engine result')
 
-  return { ...result, log: session.log }
+  return { ...result, hits: hits.length, log: session.log }
 }
 
 module.exports = {

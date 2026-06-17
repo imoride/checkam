@@ -7,6 +7,7 @@ const forensics = require('../services/forensics')
 const scammerCheck = require('../services/matching/scammer-check')
 const rentalStatusCheck = require('../services/matching/rental-status-check')
 const { orchestrate } = require('../services/matching/verification-engine')
+const { integritySignals, gateFailed } = require('../services/matching/media-gate')
 const { renderVerificationVerdict, knownScammerVerdict } = require('../services/matching/verdict-generator')
 const { resolveMedia } = require('../services/media/pipeline')
 const wa = require('../services/messaging/whatsapp-send')
@@ -96,11 +97,25 @@ async function processSubmission(job) {
       location: signals.location?.value || null
     }
 
+    // ---- INTEGRITY SIGNALS (audit + hard gate) ----
+    const integrity = integritySignals({ resolved, signals })
+
     let verdict
     let engineResult = null
 
+    // HARD GATE (task 6): we must NEVER produce a confident verdict from media we
+    // didn't really analyse. If the fetch failed, OR we have no real media
+    // fingerprint at all (no image pHash AND no audio fingerprint), force
+    // UNVERIFIED and do not register anything. This is the anti-hallucination
+    // backstop — a failed Instagram fetch can no longer become "Verified".
     if (scammer?.is_scammer) {
       verdict = knownScammerVerdict(scammer)
+    } else if (gateFailed(integrity)) {
+      logger.warn({ url, ...integrity },
+        'media gate failed — forcing UNVERIFIED (no real media to analyse)')
+      verdict = await renderVerificationVerdict({
+        type: 'UNVERIFIED', ownerAgentId: null, submittedPhone: agentPhone, submission
+      })
     } else {
       // 5. VERIFICATION ENGINE — phone is the identity key (Layers 1 & 3);
       //    Layer 2 attributes the media WITHOUT ever seeing the phone.
@@ -126,6 +141,19 @@ async function processSubmission(job) {
     }
 
     if (statusWarning) verdict.message = statusWarning + verdict.message
+
+    // AUDIT (task 5): one structured line per request, immediately before the
+    // verdict is sent. Every field is a real measured value or null/false.
+    logger.info({
+      url: url || null,
+      fetch_ok: integrity.fetch_ok,
+      video_pHash_present: integrity.video_pHash_present,
+      audio_fp_present: integrity.audio_fp_present,
+      page_phones_extracted: integrity.page_phones_extracted,
+      page_price_extracted: integrity.page_price_extracted,
+      db_hits: engineResult?.hits ?? 0,
+      verdict: verdict.verdict_type
+    }, 'verdict audit')
 
     // 7. Persist the submission record (audit trail).
     const { data: row, error } = await supabase.from('submissions').insert({

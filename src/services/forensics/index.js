@@ -84,6 +84,17 @@ async function runAll(input = {}) {
   const location = extractLocation(effectiveText)
   out.location = { signal_type: 'location', value: location, confidence: location ? 70 : 0 }
 
+  // AUDIT (task 1): log every key extractor's return so we can confirm a FAILURE
+  // is a real null — never a fabricated default. `null` here means "extraction
+  // failed / nothing found", and the downstream media gate treats it as such.
+  logger.info({
+    video_pHash: (out.image_fingerprint?.value || []).length || null,   // null = no frames/image fingerprinted
+    audio_fp: out.audio_fingerprint?.value?.lookup_key || null,          // null = no real audio fingerprint
+    caption_phone: (out.phone?.value || []).length || null,              // null = no phone read from caption/OCR
+    page_price: out.price?.value?.value_naira || null,                   // null = no price extracted
+    location: out.location.value || null
+  }, 'extractor returns (null = extraction failed, NOT a default)')
+
   // When no handle was provided (forwarded screenshot with no URL), try to
   // extract the agent's social handle from the IG/TikTok/FB chrome visible in
   // the OCR text. If found, the processor passes it to upsertAgentAndListing

@@ -271,7 +271,13 @@ async function scrapeOgImages(url) {
       redirect: 'follow'
     })
     clearTimeout(timeout)
-    if (!res.ok) return { images: [], text: '', handle: null, platform: null }
+    if (!res.ok) {
+      // Visible failure — NOT a silent swallow. A login wall / rate-limit / 404
+      // returns empty data here so the downstream media gate forces UNVERIFIED
+      // instead of building a verdict from a non-listing page.
+      logger.warn({ url, status: res.status }, 'og scrape non-200 — returning empty (no data)')
+      return { images: [], text: '', handle: null, platform: null, postedAt: null }
+    }
 
     const html = await res.text()
     const images = []
