@@ -10,6 +10,13 @@ const env = require('../../config/env')
 const find = require('../find/find-search')
 const { initializeFindUnlock } = require('../payment/paystack-init')
 const { parseUserPhone, hashPhone } = require('../../utils/crypto')
+const mediaBuffer = require('./media-buffer')
+
+// How long to keep grouping media that arrives across separate messages (the
+// combo case: a video + screenshot forwarded together). Replying DONE finalises
+// immediately. In-process timers (single Render instance) keyed by wa_id.
+const COLLECT_DEBOUNCE_MS = 30000
+const collectTimers = new Map()
 
 const FLOWS = {
   DETECT: 'detect',
@@ -76,6 +83,7 @@ async function handleInteractiveReply(to, reply) {
     case 'nav:menu':     return handleMenuKeyword(to)
     case 'nav:cancel':   return handleCancelKeyword(to)
     default:
+      if (id.startsWith('detect:')) return handleInputTypeChoice(to, id.split(':')[1])
       if (id.startsWith('fu:')) return handleFollowUpReply(to, id)
       logger.warn({ id }, 'unknown interactive reply id')
       return sendWelcome(to)
@@ -248,102 +256,137 @@ async function dispatch({ wa_id, message }) {
   return sendWelcome(wa_id)
 }
 
-// Step machine for the CHECK flow: phone → listing. A screenshot is analysed
-// directly — Claude Vision reads the handle, caption, price, phone and location
-// out of the image, so we never ask the user to re-type what's already visible.
+// Step machine for the CHECK flow: phone → "what do you have?" buttons →
+// collect media (buffered across messages) → analyse as ONE case.
 async function handleDetectStep({ wa_id, message, state }) {
   // ---- STEP 1: awaiting the agent's phone number ----
   if (state.step === 'awaiting_phone') {
     if (message.type === 'text') {
       const body = (message.text?.body || '').trim()
 
-      // SKIP (still honoured, just not advertised) → analyse without a phone.
       if (/^skip$/i.test(body)) {
-        await session.patch(wa_id, { agent_phone: null, step: 'awaiting_listing' })
-        if (state.pending_url) {
-          return enqueueDetectSubmission({ wa_id, message: urlMessage(state.pending_url), state: { ...state, agent_phone: null } })
-        }
-        return sendIntro(wa_id, menus.DETECT_ASK_LISTING)
+        if (state.pending_url) return beginCollect(wa_id, { ...state, agent_phone: null }, 'url', urlMessage(state.pending_url))
+        await session.patch(wa_id, { agent_phone: null, step: 'awaiting_input_type' })
+        return sendInputTypeList(wa_id)
       }
 
-      // A pasted URL instead of a phone → they jumped ahead. Skip phone, analyse.
+      // A pasted URL instead of a phone → skip phone, collect it.
       if (URL_REGEX.test(body)) {
-        await session.patch(wa_id, { agent_phone: null, step: 'awaiting_listing' })
-        return enqueueDetectSubmission({ wa_id, message, state: { ...state, agent_phone: null } })
+        return beginCollect(wa_id, { ...state, agent_phone: null }, 'url', message)
       }
 
-      // Trust the user with format — parseUserPhone accepts any common form.
       const phone = parseUserPhone(body)
-      if (!phone) {
-        return wa.safeSend(wa.sendText, wa_id, menus.DETECT_BAD_PHONE)
-      }
-      await session.patch(wa_id, { agent_phone: phone, step: 'awaiting_listing' })
-      if (state.pending_url) {
-        return enqueueDetectSubmission({ wa_id, message: urlMessage(state.pending_url), state: { ...state, agent_phone: phone } })
-      }
-      return sendIntro(wa_id, menus.DETECT_ASK_LISTING)
+      if (!phone) return wa.safeSend(wa.sendText, wa_id, menus.DETECT_BAD_PHONE)
+      if (state.pending_url) return beginCollect(wa_id, { ...state, agent_phone: phone }, 'url', urlMessage(state.pending_url))
+      await session.patch(wa_id, { agent_phone: phone, step: 'awaiting_input_type' })
+      return sendInputTypeList(wa_id)
     }
 
-    // They sent media/voice instead of a phone — accept it as the listing,
-    // treat the phone as skipped (Nigerian users often ignore the prompt).
-    await session.patch(wa_id, { agent_phone: null, step: 'awaiting_listing' })
-    return routeListingMessage({ wa_id, message, state: { ...state, agent_phone: null } })
+    // Media instead of a phone → skip phone, start collecting it.
+    return beginCollect(wa_id, { ...state, agent_phone: null }, null, message)
   }
 
-  // ---- STEP 2: awaiting the listing ----
-  if (state.step === 'awaiting_listing') {
-    return routeListingMessage({ wa_id, message, state })
+  // ---- STEP 2: tapped a button (handled in handleInputTypeChoice) OR sent
+  //      media directly without tapping → just start collecting it. ----
+  if (state.step === 'awaiting_input_type') {
+    return beginCollect(wa_id, state, null, message)
   }
 
-  // Fallback — unexpected step, restart cleanly.
+  // ---- STEP 3: collecting media until DONE / debounce ----
+  if (state.step === 'collecting') {
+    return collectMessage({ wa_id, message, state })
+  }
+
   return startDetect(wa_id)
 }
 
-// Route a listing message straight to analysis. Screenshots are auto-extracted
-// by Claude Vision in the forensics pipeline — no caption step. Scope is locked
-// to three input types: URL, forwarded video, screenshot.
-async function routeListingMessage({ wa_id, message, state }) {
-  // Voice notes / audio are NOT a verification input (only URL, video, image).
-  if (message.type === 'audio') {
-    return wa.safeSend(wa.sendText, wa_id,
-      "I can only verify a *link*, a *screenshot*, or a *video*.\n" +
-      'To report a scammer’s voice note instead, reply 3.')
-  }
+// Show the tappable "what do you have?" list after the phone is captured.
+async function sendInputTypeList(wa_id) {
+  return wa.sendInteractiveOrFallback({
+    to: wa_id,
+    interactive: () => wa.sendList(wa_id, menus.DETECT_INPUT_BODY, menus.DETECT_INPUT_SECTIONS, 'Choose'),
+    fallbackText: 'What do you have? Reply with:\n• a link\n• a picture\n• a video\n• a voice note'
+  })
+}
+
+// User tapped one of the four rows → send the plain-English follow-up and start
+// collecting. (Item 2: a SEPARATE message tells them exactly what to do next.)
+async function handleInputTypeChoice(wa_id, kind) {
+  const expect = ['url', 'pic', 'vid', 'voice'].includes(kind) ? kind : null
+  await session.patch(wa_id, { step: 'collecting', expect, buffer: mediaBuffer.emptyBuffer() })
+  return wa.safeSend(wa.sendText, wa_id, menus.DETECT_FOLLOWUP[expect] || menus.DETECT_FOLLOWUP.url)
+}
+
+// Transition into collecting with the first message already in hand.
+async function beginCollect(wa_id, state, expect, firstMessage) {
+  const buffer = mediaBuffer.emptyBuffer()
+  const next = { ...state, step: 'collecting', expect, buffer }
+  await session.patch(wa_id, { step: 'collecting', expect, buffer, agent_phone: next.agent_phone })
+  return collectMessage({ wa_id, message: firstMessage, state: next })
+}
+
+// Fold one message into the buffer; finalise on DONE or after the debounce.
+async function collectMessage({ wa_id, message, state }) {
+  const body = message.type === 'text' ? (message.text?.body || '').trim() : ''
+  if (/^done$/i.test(body)) return finalizeCollection(wa_id)
+
   if (['document', 'sticker', 'location', 'contacts'].includes(message.type)) {
-    return wa.safeSend(wa.sendText, wa_id,
-      'Send the listing as a link, a screenshot, or a video.')
+    return wa.safeSend(wa.sendText, wa_id, 'Please send a link, a picture, a video, or a voice note.')
   }
-  if (message.type === 'text' && !URL_REGEX.test(message.text?.body || '')) {
-    return wa.safeSend(wa.sendText, wa_id,
-      'Send the listing — a link, a screenshot, or a video.')
+
+  const buffer = mediaBuffer.appendMessage(state.buffer || mediaBuffer.emptyBuffer(), message)
+  await session.patch(wa_id, { buffer })
+
+  if (!mediaBuffer.hasMedia(buffer)) {
+    return wa.safeSend(wa.sendText, wa_id, 'Send a link, a picture, a video, or a voice note — or reply DONE.')
   }
-  return enqueueDetectSubmission({ wa_id, message, state })
+
+  scheduleCollectFinalize(wa_id)
+
+  const n = buffer.images.length
+  const ack = (state.expect === 'pic' || n > 1)
+    ? `📎 Got ${n} picture${n === 1 ? '' : 's'}. Send more if you have, or reply *DONE* to start.`
+    : '📎 Got it. Add a screenshot if you have one, or reply *DONE* to start.'
+  return wa.safeSend(wa.sendText, wa_id, ack)
+}
+
+// (Re)start the 30s grouping window. A new attachment resets it; DONE skips it.
+function scheduleCollectFinalize(wa_id) {
+  const existing = collectTimers.get(wa_id)
+  if (existing) clearTimeout(existing)
+  collectTimers.set(wa_id, setTimeout(() => {
+    finalizeCollection(wa_id).catch((err) => logger.error({ err: err.message }, 'collect finalize (timer) failed'))
+  }, COLLECT_DEBOUNCE_MS))
+}
+
+// Merge the buffered media into ONE case and run the pipeline.
+async function finalizeCollection(wa_id) {
+  const t = collectTimers.get(wa_id)
+  if (t) { clearTimeout(t); collectTimers.delete(wa_id) }
+
+  const state = await session.get(wa_id)
+  const buffer = state?.buffer
+  if (!buffer || !mediaBuffer.hasMedia(buffer)) {
+    return wa.safeSend(wa.sendText, wa_id, 'I did not get any listing to check. Reply *1* to start again.')
+  }
+
+  const content = mediaBuffer.mergeToContent(buffer)
+  await wa.safeSend(wa.sendText, wa_id, '🔬 Analysing... give me 30 seconds.')
+  await session.clear(wa_id)
+
+  processSubmissionInline({
+    user_phone: wa_id,
+    message_type: 'combo',
+    message_id: null,
+    url: content.url || null,
+    agent_phone: state.agent_phone || null,
+    content
+  })
 }
 
 // Synthesise a text message object carrying a stashed URL.
 function urlMessage(url) {
   return { type: 'text', text: { body: url } }
-}
-
-async function enqueueDetectSubmission({ wa_id, message, state = {} }) {
-  await wa.safeSend(wa.sendText, wa_id, '🔬 Analysing... give me 30 seconds.')
-  const content = await extractContent(message)
-
-  const payload = {
-    user_phone: wa_id,
-    message_type: message.type,
-    message_id: message.id,
-    url: content.url || null,
-    agent_phone: state.agent_phone || null,
-    content
-  }
-
-  // Clear the conversational state so the next message starts fresh.
-  await session.clear(wa_id)
-
-  // Process inline — bypasses BullMQ worker to guarantee a verdict is sent.
-  // The webhook already acked before reaching here, so this is non-blocking.
-  processSubmissionInline(payload)
 }
 
 function processSubmissionInline(payload) {

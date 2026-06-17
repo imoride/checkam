@@ -51,6 +51,27 @@ const DETECT_ASK_LISTING =
   '• A property tour video\n' +
   "• A voice note from the agent"
 
+// STEP 2 (button flow) — after the phone, ask WHAT they have with tappable rows.
+const DETECT_INPUT_BODY = 'Good. Now, what do you have? Tap one below.'
+const DETECT_INPUT_SECTIONS = [{
+  title: 'What do you have?', // ≤24
+  rows: [
+    { id: 'detect:url', title: '📋 I have the post', description: 'A Facebook, TikTok or Instagram link' },
+    { id: 'detect:pic', title: '📷 I have a picture', description: 'Screenshot or photo of the house' },
+    { id: 'detect:vid', title: '🎥 I have a video', description: 'A video tour of the house' },
+    { id: 'detect:voice', title: '🎤 Voice message', description: 'A voice note from the agent' }
+  ]
+}]
+
+// STEP 3 (per choice) — separate plain-Nigerian-English follow-up telling the
+// user EXACTLY what to do next.
+const DETECT_FOLLOWUP = {
+  url: 'Go and copy the URL of the post and paste it here. Maybe from Facebook, TikTok, or Instagram.',
+  pic: 'Send the picture. You can send 3 or 4 pictures if you have them.\n\nWhen you have sent all of them, reply DONE.',
+  vid: 'Send the video of the house.',
+  voice: 'Send the voice note the agent sent you.'
+}
+
 // Kept for backward-compat (any code still importing DETECT_INTRO).
 const DETECT_INTRO = DETECT_ASK_PHONE
 
@@ -130,6 +151,9 @@ module.exports = {
   DETECT_ASK_PHONE,
   DETECT_BAD_PHONE,
   DETECT_ASK_LISTING,
+  DETECT_INPUT_BODY,
+  DETECT_INPUT_SECTIONS,
+  DETECT_FOLLOWUP,
   FIND_INTRO,
   REPORT_INTRO,
   HOW_IT_WORKS,
