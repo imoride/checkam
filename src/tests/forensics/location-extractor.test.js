@@ -24,3 +24,8 @@ test('returns null when no location is present (no invention)', () => {
 test('does not match "ph" inside another word', () => {
   assert.equal(extractLocation('send me your phone number'), null)
 })
+
+test('does not mistake an agency name for a location (regression)', () => {
+  // "By Legit Jinny Real Estate" must NOT be extracted as a location.
+  assert.equal(extractLocation('Nice flat available. By Legit Jinny Real Estate'), null)
+})

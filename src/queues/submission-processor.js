@@ -2,16 +2,12 @@
 
 const supabase = require('../config/supabase')
 const logger = require('../utils/logger')
-const { hashPhone } = require('../utils/crypto')
+const { hashPhone, parseUserPhone } = require('../utils/crypto')
 const forensics = require('../services/forensics')
 const scammerCheck = require('../services/matching/scammer-check')
 const rentalStatusCheck = require('../services/matching/rental-status-check')
-const { findMatches } = require('../services/matching/candidate-finder')
-const { upsertAgentAndListing } = require('../services/matching/upsert-listing')
-const { computePackage } = require('../services/forensics/rental-package')
-const { findLinkedAgents } = require('../services/matching/identity-linker')
-const { computeAndPersist: computeTrustScore } = require('../services/trust/trust-score')
-const { generate } = require('../services/matching/verdict-generator')
+const { orchestrate } = require('../services/matching/verification-engine')
+const { renderVerificationVerdict, knownScammerVerdict } = require('../services/matching/verdict-generator')
 const { resolveMedia } = require('../services/media/pipeline')
 const wa = require('../services/messaging/whatsapp-send')
 
@@ -21,12 +17,10 @@ const ERROR_TIMEOUT_MS = 120000
 async function processSubmission(job) {
   const { user_phone, message_type, content, message_id } = job.data
   let { url } = job.data
-  // The agent's phone, supplied by the user up-front in the CHECK flow. This is
-  // the strongest identity signal — it tells us WHICH agent the user is looking
-  // at, so we can decide if that source is the original poster (CASE A, free)
-  // or a re-poster of someone else's property (CASE B, paywalled).
-  const { normalizeNigerianPhone } = require('../utils/crypto')
-  const agentPhone = job.data.agent_phone ? normalizeNigerianPhone(job.data.agent_phone) : null
+  // The agent's phone, supplied by the user up-front. It is the IDENTITY KEY of
+  // the verification engine (Layers 1 & 3 only). It is NEVER mixed into the
+  // media signals used for attribution (Layer 2).
+  const agentPhone = job.data.agent_phone ? parseUserPhone(job.data.agent_phone) : null
   const user_hash = hashPhone(user_phone)
   const startedAt = Date.now()
 
@@ -88,142 +82,52 @@ async function processSubmission(job) {
       return { submission_id: null, verdict_type: 'TIMEOUT', confidence: 0 }
     }
 
-    // 2a. Fold the user-provided agent phone into the phone signal. It feeds
-    //     phoneMatches (candidate-finder), identity-linker and the listing's
-    //     agent_phones — and is the key signal for the CASE A vs CASE B split.
-    if (agentPhone) {
-      const phones = new Set(signals.phone?.value || [])
-      phones.add(agentPhone)
-      signals.phone = {
-        ...(signals.phone || { signal_type: 'phone' }),
-        value: [...phones],
-        confidence: 100,
-        user_provided: agentPhone
-      }
-      logger.info({ agentPhone }, 'injected user-provided agent phone into signals')
-    }
-
-    // 2b. Upsert agent + listing so signals can be tagged with their IDs.
-    //     Without this, the fingerprints persist with agent_id=null and the
-    //     matcher's addScore() silently drops every row — the core bug that
-    //     caused identical URL re-submissions to return NEW LISTING.
-    //
-    // When the user submits a screenshot with no URL, the OCR of the IG/TikTok
-    // chrome may have recovered the agent handle (e.g. "owerriagent"). Prefer
-    // that over falling through to a __media: phantom agent so handleExactMatch
-    // can score against the existing agent record in DB.
-    const effectiveHandle = resolved.handle || signals.screenshot_handle?.value || null
-    const effectivePlatform = resolved.platform || (signals.screenshot_handle?.value ? null : null)
-    const { agent_id: upsertedAgentId, listing_id: upsertedListingId } = await upsertAgentAndListing({
-      handle: effectiveHandle,
-      platform: effectivePlatform,
-      url,
-      // Forwarded videos have no WhatsApp caption — fall back to the burned-in
-      // overlay text recovered by frame OCR so the listing record keeps the ad copy.
-      text: resolved.text || signals.ocr?.value || null,
-      price: content?.price,
-      postedAt: resolved.postedAt,
-      signals  // enables __media: synthesis for forwarded media with no URL
-    })
-    logger.info({
-      submission_id_pending: true,
-      handle: resolved.handle,
-      platform: resolved.platform,
-      url,
-      upsertedAgentId,
-      upsertedListingId
-    }, 'upserted agent/listing for submission')
-
-    // 3. CHECK SCAMMER DATABASE FIRST.
+    // 3. SCAMMER SAFETY OVERRIDE — voice registry check runs before anything else.
     const scammer = await scammerCheck.checkVoice(signals.voice?.value)
 
-    // 4. CHECK RENTAL STATUS (returns a warning string to prepend, or null).
+    // 4. RENTAL STATUS warning (string to prepend, or null).
     const statusWarning = scammer ? null : await rentalStatusCheck.check({
       url,
       imageFingerprints: signals.image_fingerprint?.value || []
     })
 
-    // 4a. Persist extracted price to listings.price_naira so the reveal shows it.
-    if (upsertedListingId && signals.price?.value?.value_naira) {
-      const { error: priceErr } = await supabase
-        .from('listings')
-        .update({ price_naira: signals.price.value.value_naira })
-        .eq('id', upsertedListingId)
-      if (priceErr) logger.warn({ err: priceErr.message }, 'listing price update failed')
-      else logger.info({ price: signals.price.value }, 'persisted price to listing')
-    }
-
-    // 4b. Persist phones to agent_phones EARLY so the verdict can show them.
-    //     Without this, the free preview / reveal would still say "Phone: —"
-    //     because enrichAgent reads agent_phones, which only gets populated
-    //     in persistSignals at step 7.
-    if (upsertedAgentId && Array.isArray(signals.phone?.value) && signals.phone.value.length) {
-      const phoneRows = signals.phone.value
-        .filter(Boolean)
-        .map((phone_e164) => ({ agent_id: upsertedAgentId, phone_e164 }))
-      const { error: phoneErr } = await supabase
-        .from('agent_phones')
-        .upsert(phoneRows, { onConflict: 'agent_id,phone_e164', ignoreDuplicates: true })
-      if (phoneErr) logger.warn({ err: phoneErr.message }, 'early agent_phones upsert failed')
-      else logger.info({ count: phoneRows.length, agent_id: upsertedAgentId }, 'early phone persist ok')
-    }
-
-    // 5. Standard candidate matching.
-    const matchResult = scammer ? { candidates: [], stats: { totalMatches: 0, topScore: 0 } }
-      : await findMatches(signals, {
-        url,
-        handle: effectiveHandle,
-        platform: effectivePlatform
-      })
-    const candidates = matchResult.candidates
-    const reportStats = {
-      matchingListings: matchResult.stats.totalMatches,
-      uniqueAgents: matchResult.stats.totalMatches,
-      phonesFound: (signals.phone?.value || []).length,
-      chainDepth: matchResult.candidates.length
-    }
-
-    // 5b. Run identity linker ONCE so trust-score and verdict both reuse it.
-    let linkage = { linkedAgents: [], hasScammerLink: false, scammerEvidence: null }
-    if (upsertedAgentId) {
-      try {
-        linkage = await findLinkedAgents({ userAgentId: upsertedAgentId, signals, candidates })
-      } catch (err) {
-        logger.warn({ err: err.message }, 'identity linker threw in submission-processor')
-      }
-    }
-
-    // 5c. Compute + persist trust score so enrichAgent (called by verdict) reads
-    //     the updated value. Cheap query — single SELECT against agents/listings/phones.
-    if (upsertedAgentId) {
-      await computeTrustScore({ agent_id: upsertedAgentId, signals, scammer, linkage })
-        .catch((err) => logger.warn({ err: err.message }, 'trust score computation failed'))
-    }
-
-    // 6. Verdict.
-    const rentNaira = signals.price?.value?.value_naira || content?.price || null
     const submission = {
-      price: rentNaira,
-      location: signals.location?.value || null,
-      // Carry the full rent + agent-fee + total-package breakdown through to the
-      // verdict copy. Uses itemised fees when the listing stated them, else the
-      // standard 10%+10% Nigerian estimate.
-      package: signals.price?.value?.package || (rentNaira ? computePackage({ rent_naira: rentNaira }) : null)
+      price: signals.price?.value?.value_naira || content?.price || null,
+      location: signals.location?.value || null
     }
-    const verdict = await generate({
-      candidates,
-      submission,
-      scammer,
-      listingId: upsertedListingId || signals.posting_metadata?.value?.listing_id || null,
-      userAgentId: upsertedAgentId,
-      signals,
-      url,
-      stats: reportStats,
-      userProvidedPhone: agentPhone
-    })
+
+    let verdict
+    let engineResult = null
+
+    if (scammer?.is_scammer) {
+      verdict = knownScammerVerdict(scammer)
+    } else {
+      // 5. VERIFICATION ENGINE — phone is the identity key (Layers 1 & 3);
+      //    Layer 2 attributes the media WITHOUT ever seeing the phone.
+      engineResult = await orchestrate({
+        phone: agentPhone,
+        signals,
+        url,
+        ctx: {
+          handle: resolved.handle || signals.screenshot_handle?.value || null, // display only
+          platform: resolved.platform || null,
+          price: submission.price,
+          postedAt: resolved.postedAt
+        }
+      })
+
+      // 6. Render the WhatsApp verdict for the engine's decision.
+      verdict = await renderVerificationVerdict({
+        type: engineResult.verdict,
+        ownerAgentId: engineResult.ownerAgentId,
+        submittedPhone: agentPhone,
+        submission
+      })
+    }
+
     if (statusWarning) verdict.message = statusWarning + verdict.message
 
-    // 6. Persist submission record.
+    // 7. Persist the submission record (audit trail).
     const { data: row, error } = await supabase.from('submissions').insert({
       user_phone_hash: user_hash,
       message_type,
@@ -237,29 +141,31 @@ async function processSubmission(job) {
         platform: resolved.platform
       },
       source_url: url || null,
-      source_platform: resolved.platform || signals.posting_metadata?.value?.platform || null,
-      matched_agent_id: verdict.agents?.[0]?.agent_id || upsertedAgentId || null,
+      source_platform: resolved.platform || null,
+      matched_agent_id: verdict.agents?.[0]?.agent_id || engineResult?.ownerAgentId || null,
       match_confidence: verdict.confidence || 0,
       verdict_type: verdict.verdict_type,
       candidates: verdict.agents || [],
       whatsapp_message_id: message_id
     }).select('id').single()
 
-    if (error) {
-      logger.error({ err: error.message }, 'failed to persist submission')
-    }
+    if (error) logger.error({ err: error.message }, 'failed to persist submission')
     const submission_id = row?.id
 
-    // 7. Persist signals — TAG with upserted agent/listing IDs so future
-    //    submissions can match this one via candidate-finder.
-    if (submission_id) await persistSignals(submission_id, signals, {
-      agent_id: upsertedAgentId,
-      listing_id: upsertedListingId
-    }).catch((err) =>
-      logger.error({ err: err.message, submission_id }, 'persist signals failed')
-    )
+    // 8. ONLY on registration (UNVERIFIED) do we persist this submission's media
+    //    fingerprints, tagged to the newly-registered phone-keyed agent — so a
+    //    future repeat of the same (phone, media) resolves to VERIFIED.
+    if (submission_id && engineResult?.registered) {
+      const ctx = { agent_id: engineResult.ownerAgentId, listing_id: engineResult.listingId }
+      await persistSignals(submission_id, signals, ctx).catch((err) =>
+        logger.error({ err: err.message, submission_id }, 'persist signals failed'))
+      if (ctx.listing_id && submission.price) {
+        await supabase.from('listings').update({ price_naira: submission.price }).eq('id', ctx.listing_id)
+          .then(({ error: e }) => { if (e) logger.warn({ err: e.message }, 'listing price update failed') })
+      }
+    }
 
-    // 8. Send the FREE preview verdict.
+    // 9. Send the verdict.
     await wa.safeSend(wa.sendText, user_phone, verdict.message)
 
     const elapsed = Date.now() - startedAt
@@ -317,16 +223,10 @@ async function persistSignals(submission_id, signals, ctx = {}) {
     }))
   }
 
-  // Phone numbers detected in the listing → link to agent for future phone matching.
-  if (agent_id && Array.isArray(signals.phone?.value)) {
-    for (const phone of signals.phone.value) {
-      if (!phone) continue
-      tasks.push(supabase.from('agent_phones').upsert(
-        { agent_id, phone_e164: phone },
-        { onConflict: 'agent_id,phone_e164', ignoreDuplicates: true }
-      ))
-    }
-  }
+  // NOTE: caption-extracted phones are deliberately NOT written to agent_phones.
+  // Only the SUBMITTED phone (the claimant) becomes an agent's owner phone, set
+  // by the verification engine's Layer 3. Writing caption phones here would let a
+  // phone scraped from someone else's ad become a false "owner" identity key.
 
   for (const key of ['environmental_clues', 'posting_metadata', 'account_metadata', 'network_graph', 'audio_fingerprint']) {
     const s = signals[key]

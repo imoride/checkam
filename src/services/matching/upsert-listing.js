@@ -19,18 +19,21 @@ function syntheticMediaKey(signals) {
   return null
 }
 
-async function upsertAgentAndListing({ handle, platform, url, text, price, postedAt, signals = null }) {
+async function upsertAgentAndListing({ phone = null, handle, platform, url, text, price, postedAt, signals = null }) {
   let agent_id = null
   let listing_id = null
   const normalisedUrl = normaliseUrl(url)
 
-  // FALLBACK 1: no real handle but URL is available → __url:<url> placeholder.
-  // FALLBACK 2: no real handle AND no URL but signals carry an image pHash
-  //             or audio chromaprint → __media:<fingerprint> placeholder.
-  //             This is what makes forwarded-image and forwarded-video
-  //             re-submissions match each other.
-  let effectiveHandle = handle
-  let effectivePlatform = platform || (normalisedUrl ? detectPlatform(normalisedUrl) : null)
+  // IDENTITY = PHONE. When the submitter gave a phone, the agent is keyed by
+  // that phone (`__phone:<e164>`), NEVER by the scraped handle. The scraped
+  // handle, if any, is kept as display_name only. This is what stops a
+  // mis-scraped handle (e.g. "@Precious_Homes") from ever becoming an identity.
+  //
+  // FALLBACK 1: no phone, no real handle, but URL → __url:<url> placeholder.
+  // FALLBACK 2: no phone, no handle, no URL, but media fingerprint →
+  //             __media:<fingerprint> placeholder (forwarded-media re-match).
+  let effectiveHandle = phone ? `__phone:${phone}`.slice(0, 250) : handle
+  let effectivePlatform = phone ? 'phone' : (platform || (normalisedUrl ? detectPlatform(normalisedUrl) : null))
   let syntheticUrlForListing = normalisedUrl
   if (!effectiveHandle && normalisedUrl) {
     effectiveHandle = `__url:${normalisedUrl}`.slice(0, 250)
@@ -46,6 +49,11 @@ async function upsertAgentAndListing({ handle, platform, url, text, price, poste
       logger.info({ source: media.source, handle: effectiveHandle.slice(0, 60) },
         'synthesised __media: agent for forwarded submission')
     }
+  }
+  // A phone-keyed agent with no URL still needs a listing key. Fall back to the
+  // synthetic media key, else the phone identity itself.
+  if (phone && !syntheticUrlForListing) {
+    syntheticUrlForListing = (syntheticMediaKey(signals)?.handle || effectiveHandle).slice(0, 250)
   }
 
   if (effectiveHandle && effectivePlatform) {

@@ -20,12 +20,14 @@ const KNOWN_PLACES = [
   'wuse', 'maitama', 'kubwa'
 ]
 
-// "off/along/behind/near Egbu Express Road", "Rochas Backgate", etc.
+// "off/along/behind/near Egbu Express Road", "off Wetheral Road", etc.
+// Deliberately conservative: requires a true ROAD/STREET-type suffix, and does
+// NOT accept the loose "by ... Estate" / "... Gate" forms that matched agency
+// names like "By Legit Jinny Real Estate".
 const ROAD_PHRASE = new RegExp(
-  '\\b(?:off|along|behind|beside|opposite|near|by)\\s+' +
+  '\\b(?:off|along|behind|beside|opposite|near)\\s+' +
   "([A-Z][A-Za-z0-9'.]+(?:\\s+[A-Z][A-Za-z0-9'.]+){0,4}\\s+" +
-  '(?:road|rd|street|st|avenue|ave|junction|express|expressway|crescent|close|' +
-  'estate|layout|axis|bypass|gate|backgate|round ?about))\\b',
+  '(?:road|rd|street|st|avenue|ave|junction|express|expressway|crescent|close))\\b',
   'i'
 )
 

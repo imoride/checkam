@@ -3,8 +3,6 @@
 const supabase = require('../../config/supabase')
 const env = require('../../config/env')
 const { appendFooter } = require('../messaging/navigation')
-const { findEarliestPoster } = require('./earliest-poster')
-const { findLinkedAgents } = require('./identity-linker')
 const { tier: trustTier } = require('../trust/trust-score')
 const { computePackage } = require('../forensics/rental-package')
 const {
@@ -46,7 +44,7 @@ async function enrichAgent(agent_id) {
   // display_name follows the "{platform}: unverified" fallback. Never let the
   // verdict copy mask one of these — they leak as "ins*** u***" etc.
   const isPlaceholder =
-    !!agent?.primary_handle?.startsWith('__url:') ||
+    !!agent?.primary_handle?.startsWith('__') ||   // __url: / __media: / __phone:
     !!agent?.display_name?.toLowerCase()?.endsWith(': unverified')
 
   // BUG 2: distinguish a platform-supplied first_seen_at from the DB default
@@ -295,116 +293,102 @@ function revealMessage(agents) {
   )
 }
 
-// ---------- Top-level orchestration ----------
-// New verdict logic compares the USER-submitted agent vs the EARLIEST poster
-// of the same property:
-//   A) user IS the original poster      → VERIFIED_ORIGINAL
-//   B) user is a RE-POSTER (later)       → SUSPICIOUS_REPOST
-//   C) no meaningful candidate match     → NEW_LISTING
-async function generate({ candidates = [], submission = {}, scammer = null, listingId = null, userAgentId = null, signals = null, url = null, stats = {}, userProvidedPhone = null } = {}) {
-  if (scammer?.is_scammer) return knownScammerVerdict(scammer)
+// ---------- Verification-engine verdict rendering ----------
+// The verification-engine decides the verdict TYPE (VERIFIED / STOLEN_LISTING /
+// UNVERIFIED) from the phone-vs-media layers. This renders the WhatsApp message
+// for that decision. We only ever display fields we actually have — never
+// invent a phone, price, or location.
+async function renderVerificationVerdict({ type, ownerAgentId = null, submittedPhone = null, submission = {} } = {}) {
+  const owner = ownerAgentId ? await enrichAgent(ownerAgentId) : null
+  if (type === 'VERIFIED') return verifiedVerdict({ owner, submittedPhone, submission })
+  if (type === 'STOLEN_LISTING') return stolenListingVerdict({ owner, submission })
+  return unverifiedVerdict({ submittedPhone, owner, submission })
+}
 
-  const banner = await rentalStatusBanner(listingId)
-
-  // Enrich the USER's agent (always — we need to display who they submitted)
-  const userAgent = userAgentId ? await enrichAgent(userAgentId) : null
-
-  // Scammer-link safety check: if a voice/phone-linked agent is in the scammer
-  // registry, the whole identity collapses to KNOWN_SCAMMER. (Kept as a safety
-  // override only — we no longer emit a separate cross-platform verdict.)
-  if (userAgentId && signals) {
-    try {
-      const linkage = await findLinkedAgents({ userAgentId, signals, candidates })
-      if (linkage.hasScammerLink) return knownScammerVerdict(linkage.scammerEvidence)
-    } catch (err) {
-      const logger = require('../../utils/logger')
-      logger.warn({ err: err.message }, 'identity-linker threw; continuing')
-    }
+// Display label for an agent, never leaking a synthetic identity key.
+function ownerHandle(owner) {
+  if (!owner) return null
+  const h = owner.primary_handle
+  if (h && !h.startsWith('__')) return '@' + h.replace(/^@/, '')
+  if (owner.display_name && !/: unverified$/i.test(owner.display_name) && !owner.display_name.startsWith('__')) {
+    return owner.display_name
   }
+  return null
+}
 
-  // PROPERTY-LEVEL earliest-poster lookup. Compares THIS property's
-  // fingerprints (image pHash, voice, audio, URL) against all prior submissions
-  // to find the agent whose fingerprint timestamp predates the user's.
-  // Excludes the user themselves so they don't get flagged as their own repost.
-  let propertyOriginal = null
-  if (signals) {
-    try {
-      const result = await findEarliestPoster({ url, signals, excludeAgentId: userAgentId })
-      propertyOriginal = result.earliest
-    } catch (err) {
-      // Non-fatal — fall back to agent-level comparison below.
-      const logger = require('../../utils/logger')
-      logger.warn({ err: err.message }, 'earliest-poster lookup threw; using agent-level fallback')
-    }
+// VERIFIED — the submitted phone owns media that matches this listing.
+function verifiedVerdict({ owner, submittedPhone, submission }) {
+  const phone = owner?.phones?.[0] || submittedPhone
+  const tag = ownerHandle(owner)
+  const price = submission?.price ? NAIRA_DIRECT(submission.price) : null
+  const location = submission?.location || null
+  const platforms = (owner?.platforms || []).map((p) => PLATFORM_LABELS[p] || p)
+    .filter((p) => p && p !== 'phone')
+
+  let body = '✅ Verified\n\n'
+  body += 'This phone is the registered owner of this listing.\n\n'
+  if (tag) body += `Agent: ${tag}\n`
+  body += `Phone: ${phone ? formatPhone(phone) : 'not detected'}\n`
+  if (price) body += `Asking: ${price}\n`
+  if (platforms.length) body += `Also on: ${platforms.join(', ')}\n`
+  if (location) body += `Location: ${location}\n`
+  body += '\nSafer to proceed. Still inspect in person.'
+
+  return {
+    verdict_type: 'VERIFIED',
+    confidence: 95,
+    requires_payment: false,
+    agents: owner ? [owner] : [],
+    message: body
   }
+}
 
-  let verdict
+// UNVERIFIED — phone unknown and media unseen. Registered for future matching.
+function unverifiedVerdict({ submittedPhone, owner, submission }) {
+  const price = submission?.price ? NAIRA_DIRECT(submission.price) : null
+  const location = submission?.location || null
 
-  // PRIMARY DECISION: property-level original poster, if we found one earlier
-  // than the user's submission on the SAME property fingerprint.
-  if (propertyOriginal) {
-    const enrichedOriginal = await enrichAgent(propertyOriginal.agent_id)
-    if (enrichedOriginal) {
-      const originalWithDate = {
-        ...enrichedOriginal,
-        // Override first_seen with the property-specific timestamp.
-        first_seen: propertyOriginal.observed_at,
-        first_seen_source: 'property_fingerprint',
-        match_signal: propertyOriginal.signal
-      }
+  let body = '🆕 New listing — not in our records yet.\n\n'
+  body += `Phone: ${submittedPhone ? formatPhone(submittedPhone) : 'not detected'}\n`
+  if (price) body += `Asking: ${price}\n`
+  if (location) body += `Location: ${location}\n`
+  body += '\nWe can’t verify this yet. Inspect in person before paying.'
 
-      // CASE A vs CASE B hinges on the user-provided phone: if the agent the
-      // user is checking carries the SAME phone as the earliest poster, they
-      // are the original (just not yet recorded under this submission's id) —
-      // so reveal everything for FREE. A DIFFERENT phone means the user is
-      // looking at a re-poster → paywall the original's identity (CASE B).
-      const phoneMatchesOriginal = userProvidedPhone &&
-        (enrichedOriginal.phones || []).includes(userProvidedPhone)
-
-      if (phoneMatchesOriginal) {
-        verdict = verifiedOriginalVerdict({ userAgent: originalWithDate, submission, stats })
-      } else {
-        verdict = suspiciousRepostVerdict({ userAgent, originalPoster: originalWithDate, submission, stats })
-      }
-      if (banner) verdict.message = banner + verdict.message
-      return verdict
-    }
+  return {
+    verdict_type: 'UNVERIFIED',
+    confidence: 0,
+    requires_payment: false,
+    agents: owner ? [owner] : [],
+    message: body
   }
+}
 
-  // SECONDARY: no property-level earlier poster found. Use agent-level
-  // forensic match (top external candidate from candidate-finder) as a weaker
-  // signal — they MAY be the original even if we can't tie them to this exact
-  // property fingerprint yet.
-  const externalCandidates = candidates.filter((c) => c.agent_id !== userAgentId)
-  const topExternal = externalCandidates[0]
+// STOLEN_LISTING — the media belongs to a DIFFERENT, known owner. Lock them.
+function stolenListingVerdict({ owner, submission }) {
+  const origPrice = owner?.first_price || null
+  const userSeenPrice = submission?.price || null
+  const markup = (origPrice && userSeenPrice) ? userSeenPrice - origPrice : null
 
-  // With strict matching, ANY external candidate is a strong-signal match. No
-  // candidate → genuinely new (or only the user's own prior posts) → NEW_LISTING.
-  if (!topExternal) {
-    if (userAgent && userAgent.listings_count > 1) {
-      verdict = verifiedOriginalVerdict({ userAgent, submission, stats })
-    } else {
-      verdict = newListingVerdict({ userAgent, submission, stats })
-    }
-  } else {
-    const enrichedTop = { ...topExternal, ...(await enrichAgent(topExternal.agent_id) || {}) }
+  let body = '⚠️ Possible stolen listing\n\n'
+  body += 'The phone you gave is NOT the owner of this listing.\n\n'
+  body += 'Original owner:\n'
+  body += '   Name: [locked]\n'
+  body += '   Phone: [locked]\n'
+  body += `   First posted: ${daysPhrase(owner?.first_seen)}`
+  body += origPrice ? ` at ${NAIRA_DIRECT(origPrice)}\n` : '\n'
+  if (userSeenPrice) body += `You were shown: ${NAIRA_DIRECT(userSeenPrice)}\n`
+  if (markup && markup > 0) body += `Markup: ${NAIRA_DIRECT(markup)}\n`
+  body += `\n🔓 Reveal the real owner for ${NAIRA(env.MULTI_CANDIDATE_UNLOCK_PRICE_KOBO)}\n`
+  body += 'Reply REVEAL to pay'
 
-    // If the user-provided phone belongs to this matched agent, the source the
-    // user is checking IS that agent — verified original, free full reveal.
-    const phoneMatchesTop = userProvidedPhone && (enrichedTop.phones || []).includes(userProvidedPhone)
-
-    const userFirst = userAgent?.first_seen ? new Date(userAgent.first_seen).getTime() : Infinity
-    const otherFirst = enrichedTop.first_seen ? new Date(enrichedTop.first_seen).getTime() : Infinity
-
-    if (phoneMatchesTop || userFirst <= otherFirst) {
-      verdict = verifiedOriginalVerdict({ userAgent: phoneMatchesTop ? enrichedTop : userAgent, submission, stats })
-    } else {
-      verdict = suspiciousRepostVerdict({ userAgent, originalPoster: enrichedTop, submission, stats })
-    }
+  return {
+    verdict_type: 'STOLEN_LISTING',
+    confidence: 90,
+    requires_payment: true,
+    unlock_price_kobo: env.MULTI_CANDIDATE_UNLOCK_PRICE_KOBO,
+    agents: owner ? [owner] : [],
+    message: body
   }
-
-  if (banner) verdict.message = banner + verdict.message
-  return verdict
 }
 
 // Whole days since a timestamp, or null when unknown.
@@ -429,89 +413,8 @@ function handleTag(agent) {
   return '@' + String(agent.primary_handle).replace(/^@/, '')
 }
 
-// CASE C — genuinely new. Show only what we actually have; never invent fields.
-function newListingVerdict({ userAgent, submission }) {
-  const tag = handleTag(userAgent)
-  const phone = userAgent?.phones?.[0]
-  const price = submission?.price ? NAIRA_DIRECT(submission.price) : null
-  const location = submission?.location || null
-
-  let body = '🆕 New listing — first time we’ve seen this.\n\n'
-  if (tag) body += `Agent: ${tag}\n`
-  body += `Phone: ${phone ? formatPhone(phone) : 'not detected'}\n`
-  if (price) body += `Asking: ${price}\n`
-  if (location) body += `Location: ${location}\n`
-  body += '\nWe can’t verify yet. Inspect in person before paying.'
-
-  return {
-    verdict_type: 'NEW_LISTING',
-    confidence: 0,
-    requires_payment: false,
-    agents: userAgent ? [userAgent] : [],
-    message: body
-  }
-}
-
-// VERIFIED ORIGINAL — the source the user is checking IS the earliest poster.
-// Free, full (unmasked) details. Omit any field we don't have.
-function verifiedOriginalVerdict({ userAgent, submission }) {
-  const tag = handleTag(userAgent) || 'This agent'
-  const phone = userAgent?.phones?.[0]
-  const price = submission?.price ? NAIRA_DIRECT(submission.price)
-    : (userAgent?.first_price ? NAIRA_DIRECT(userAgent.first_price) : null)
-  const location = submission?.location || null
-  const otherPlatforms = (userAgent?.platforms || [])
-    .map((p) => PLATFORM_LABELS[p] || p).filter(Boolean)
-
-  let body = '✅ Verified original poster\n\n'
-  body += `${tag} first posted this property ${daysPhrase(userAgent?.first_seen)}.\n\n`
-  body += `Phone: ${phone ? formatPhone(phone) : 'not detected'}\n`
-  if (price) body += `Asking: ${price}\n`
-  if (otherPlatforms.length) body += `Also on: ${otherPlatforms.join(', ')}\n`
-  if (location) body += `Location: ${location}\n`
-  body += '\nSafer to proceed. Still inspect in person.'
-
-  return {
-    verdict_type: 'VERIFIED_ORIGINAL',
-    confidence: 95,
-    requires_payment: false,
-    agents: userAgent ? [userAgent] : [],
-    message: body
-  }
-}
-
-// SUSPICIOUS REPOSTER — someone else posted first. Lock the original's identity
-// behind the paywall; show only the markup math to justify the unlock.
-function suspiciousRepostVerdict({ userAgent, originalPoster, submission }) {
-  const userTag = handleTag(userAgent) || 'this agent'
-  const origPrice = originalPoster?.first_price || null
-  const userSeenPrice = submission?.price || null
-  const markup = (origPrice && userSeenPrice) ? userSeenPrice - origPrice : null
-
-  let body = '⚠️ Possible scam\n\n'
-  body += `The agent you’re checking (${userTag}) is NOT the original poster.\n\n`
-  body += 'Original poster:\n'
-  body += '   Name: [locked]\n'
-  body += '   Phone: [locked]\n'
-  body += `   First posted: ${daysPhrase(originalPoster?.first_seen)}`
-  body += origPrice ? ` at ${NAIRA_DIRECT(origPrice)}\n` : '\n'
-  if (userSeenPrice) body += `The agent you’re checking is asking ${NAIRA_DIRECT(userSeenPrice)}\n`
-  if (markup && markup > 0) body += `Markup: ${NAIRA_DIRECT(markup)}\n`
-  body += `\n🔓 Reveal original details for ${NAIRA(env.MULTI_CANDIDATE_UNLOCK_PRICE_KOBO)}\n`
-  body += 'Reply REVEAL to pay'
-
-  return {
-    verdict_type: 'SUSPICIOUS_REPOST',
-    confidence: Math.min(95, Math.max(30, originalPoster?.score || 60)),
-    requires_payment: true,
-    unlock_price_kobo: env.MULTI_CANDIDATE_UNLOCK_PRICE_KOBO,
-    agents: [originalPoster, userAgent].filter(Boolean),
-    message: body
-  }
-}
-
 module.exports = {
-  generate,
+  renderVerificationVerdict,
   revealMessage,
   // exported for tests
   strongMatchVerdict,
@@ -519,7 +422,7 @@ module.exports = {
   weakSignalVerdict,
   noMatchVerdict,
   knownScammerVerdict,
-  verifiedOriginalVerdict,
-  suspiciousRepostVerdict,
-  newListingVerdict
+  verifiedVerdict,
+  stolenListingVerdict,
+  unverifiedVerdict
 }

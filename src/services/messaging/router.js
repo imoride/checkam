@@ -102,7 +102,7 @@ async function handleRevealKeyword(to) {
     .from('submissions')
     .select('id, verdict_type')
     .eq('user_phone_hash', hashPhone(to))
-    .in('verdict_type', ['CONFIRMED_MATCH', 'MULTI_CANDIDATE', 'SUSPICIOUS_REPOST'])
+    .in('verdict_type', ['CONFIRMED_MATCH', 'MULTI_CANDIDATE', 'SUSPICIOUS_REPOST', 'STOLEN_LISTING'])
     .eq('paid_unlock', false)
     .order('created_at', { ascending: false })
     .limit(1)
@@ -119,7 +119,7 @@ async function handleRevealKeyword(to) {
   }
 
   try {
-    const multiVerdicts = new Set(['MULTI_CANDIDATE', 'SUSPICIOUS_REPOST'])
+    const multiVerdicts = new Set(['MULTI_CANDIDATE', 'SUSPICIOUS_REPOST', 'STOLEN_LISTING'])
     const kind = multiVerdicts.has(submission.verdict_type) ? 'multi' : 'detect'
     const amount = kind === 'multi' ? env.MULTI_CANDIDATE_UNLOCK_PRICE_KOBO : env.UNLOCK_PRICE_KOBO
     const { payment_url } = await initializeUnlock({
@@ -509,10 +509,9 @@ async function handleAccount(wa_id) {
       .limit(5)
 
     const labels = {
-      VERIFIED_ORIGINAL: '✅ Verified original',
-      VERIFIED_CROSS_PLATFORM: '✅ Verified (multi-platform)',
-      SUSPICIOUS_REPOST: '⚠️ Likely re-poster',
-      NEW_LISTING: '🆕 New listing',
+      VERIFIED: '✅ Verified',
+      STOLEN_LISTING: '⚠️ Possible stolen listing',
+      UNVERIFIED: '🆕 New listing',
       KNOWN_SCAMMER: '🚨 Known scammer'
     }
 
