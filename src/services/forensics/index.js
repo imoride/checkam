@@ -16,6 +16,7 @@ const { extractLocation } = require('./location-extractor')
 const { transcribe } = require('../ai/whisper')
 const { extractText } = require('../ai/vision')
 const { extractHandleFromOCR } = require('./screenshot-handle')
+const { isScraperLoginHandle } = require('../media/url-scraper')
 const logger = require('../../utils/logger')
 
 async function runAll(input = {}) {
@@ -102,7 +103,11 @@ async function runAll(input = {}) {
   // owerriagent-screenshot → NEW_LISTING regression.
   if (!input.handle && ocrText) {
     const parsed = extractHandleFromOCR(ocrText)
-    if (parsed) {
+    // Cookie-leak guard applies to the OCR path too: never let a screenshot of a
+    // logged-in page surface the scraper login account as the agent handle.
+    if (parsed && isScraperLoginHandle(parsed.handle)) {
+      logger.warn({ rejected: parsed.handle }, 'screenshot OCR handle rejected — scraper login account')
+    } else if (parsed) {
       logger.info({ handle: parsed.handle, platform_guess: parsed.platformGuess }, 'extracted handle from screenshot OCR')
       out.screenshot_handle = { signal_type: 'screenshot_handle', value: parsed.handle, confidence: 70 }
     }

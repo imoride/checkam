@@ -50,6 +50,13 @@ const schema = z.object({
   TIKTOK_COOKIES_BUCKET_PATH: z.string().optional(),
   INSTAGRAM_COOKIES_BUCKET_PATH: z.string().optional(),
 
+  // COOKIE-LEAK GUARD: the username(s) of the account(s) the scraper logs in as
+  // (e.g. "owerri_declutter1"). A logged-in Instagram page embeds the VIEWER's
+  // username in its config JSON, so handle extraction could otherwise return the
+  // login account as the "post author". Comma-separated; these are structurally
+  // rejected as handles. Set this to every account in the cookie jars.
+  SCRAPER_LOGIN_HANDLES: z.string().optional(),
+
   JWT_SECRET: z.string().min(32),
   ADMIN_PASSWORD_SALT: z.string().min(8),
   ADMIN_EMAIL: z.string().email().default('senator@checkam.ng'),

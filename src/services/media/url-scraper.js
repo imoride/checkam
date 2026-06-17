@@ -13,6 +13,76 @@ const execFileP = promisify(execFile)
 
 const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
 
+// Usernames the scraper authenticates AS. The cookie-leak guard rejects these
+// so the login account can never be returned as a post author.
+const LOGIN_HANDLES = new Set(
+  (env.SCRAPER_LOGIN_HANDLES || '')
+    .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+)
+
+// Reserved IG/TikTok/X path segments that look like handles but aren't.
+const RESERVED_HANDLES = new Set([
+  'reel', 'reels', 'p', 'tv', 'stories', 'story', 'explore', 'share',
+  'video', 'watch', 'i', 'directory', 'accounts', 'web', 'tag', 'tags',
+  'discover', 'live', 'embed', 'about', 'help', 'legal', 'home'
+])
+
+// Pure, testable handle picker. Reads the POST'S OWN author from author-bound
+// sources (URL path → og:title "X on Instagram" → the post's "owner" object),
+// and only falls back to a bare "username" JSON match as a last resort. Every
+// candidate passes through the COOKIE-LEAK GUARD: any handle equal to a scraper
+// login account is rejected — making "owerri_declutter1" structurally
+// impossible to return.
+function pickPostAuthorHandle({ url = '', html = '', loginHandles = LOGIN_HANDLES } = {}) {
+  let handle = null
+  const attempts = []
+
+  const tikMatch = url.match(/tiktok\.com\/@([A-Za-z0-9._]+)/i)
+  if (tikMatch && !RESERVED_HANDLES.has(tikMatch[1].toLowerCase())) {
+    handle = tikMatch[1]; attempts.push({ source: 'tiktok_path_at', hit: handle })
+  }
+
+  if (!handle) {
+    const m = url.match(/(?:instagram\.com|x\.com|twitter\.com|facebook\.com)\/([^/?#]+)/i)
+    if (m && !RESERVED_HANDLES.has(m[1].toLowerCase())) {
+      handle = m[1]; attempts.push({ source: 'url_path', hit: handle })
+    }
+  }
+
+  const ogTitle = html.match(/property="og:title"\s+content="([^"]+)"/i)?.[1] || ''
+  if (!handle && ogTitle) {
+    const withAt = ogTitle.match(/@([A-Za-z0-9._]+)/)
+    const xOn = ogTitle.match(/^([A-Za-z0-9._]+)\s+on\s+(?:Instagram|Facebook|TikTok|X|Twitter)/i)
+    if (withAt) { handle = withAt[1]; attempts.push({ source: 'og_title_at', hit: handle }) }
+    else if (xOn) { handle = xOn[1]; attempts.push({ source: 'og_title_x_on_y', hit: handle }) }
+  }
+
+  // IG JSON — the POST OWNER first (author-bound). The bare "username" match is
+  // the leak source (it can be the logged-in viewer), so it is the LAST resort.
+  if (!handle && /instagram\.com/i.test(url)) {
+    const owner = html.match(/"owner"\s*:\s*\{[^}]*?"username"\s*:\s*"([A-Za-z0-9._]+)"/)
+    if (owner) { handle = owner[1]; attempts.push({ source: 'ig_json_owner', hit: handle }) }
+    else {
+      const bare = html.match(/"username"\s*:\s*"([A-Za-z0-9._]+)"/)
+      if (bare) { handle = bare[1]; attempts.push({ source: 'ig_json_username_fallback', hit: handle }) }
+    }
+  }
+
+  // ── COOKIE-LEAK GUARD (the structural guarantee) ──────────────────────────
+  if (handle && loginHandles.has(handle.toLowerCase())) {
+    attempts.push({ rejected_login_account: handle })
+    handle = null
+  }
+
+  return { handle, attempts }
+}
+
+// Shared guard so EVERY handle source (URL scrape, screenshot OCR) rejects the
+// scraper login account — one chokepoint, used in forensics/index.js too.
+function isScraperLoginHandle(handle) {
+  return !!handle && LOGIN_HANDLES.has(String(handle).toLowerCase())
+}
+
 // ── Cookie loading ────────────────────────────────────────────────────────
 // Cookie jars (especially TikTok's ~500KB) are too large for Render env vars
 // ("argument list too long"). Preferred source is a PRIVATE Supabase Storage
@@ -309,75 +379,15 @@ async function scrapeOgImages(url) {
 
     const text = [titleMatch?.[1], fullCaption || descMatch?.[1]].filter(Boolean).join('\n')
 
-    // Reserved Instagram/TikTok/X path segments that look like handles but aren't.
-    // E.g. instagram.com/reel/XYZ -> "reel" is NOT the agent, it's the content type.
-    const RESERVED_HANDLES = new Set([
-      'reel', 'reels', 'p', 'tv', 'stories', 'story', 'explore', 'share',
-      'video', 'watch', 'i', 'directory', 'accounts', 'web', 'tag', 'tags',
-      'discover', 'live', 'embed', 'about', 'help', 'legal', 'home'
-    ])
-    let handle = null
-    const extractionAttempts = []
-
-    // tiktok.com/@precious_homes/video/123 — capture handle after the @
-    const tikMatch = url.match(/tiktok\.com\/@([A-Za-z0-9._]+)/i)
-    if (tikMatch && !RESERVED_HANDLES.has(tikMatch[1].toLowerCase())) {
-      handle = tikMatch[1]
-      extractionAttempts.push({ source: 'tiktok_path_at', hit: handle })
-    } else if (tikMatch) {
-      extractionAttempts.push({ source: 'tiktok_path_at', skipped_reserved: tikMatch[1] })
-    }
+    // Author-bound handle extraction + cookie-leak guard (see pickPostAuthorHandle).
+    const { handle, attempts: extractionAttempts } = pickPostAuthorHandle({ url, html })
 
     if (!handle) {
-      const handleMatch = url.match(/(?:instagram\.com|x\.com|twitter\.com|facebook\.com)\/([^/?#]+)/i)
-      if (handleMatch && !RESERVED_HANDLES.has(handleMatch[1].toLowerCase())) {
-        handle = handleMatch[1]
-        extractionAttempts.push({ source: 'url_path', hit: handle })
-      } else if (handleMatch) {
-        extractionAttempts.push({ source: 'url_path', skipped_reserved: handleMatch[1] })
-      }
-    }
-
-    // For IG / TikTok / X reels and posts the handle isn't in the path.
-    // Pull it from og:title, then fall back to alt:author / JSON blobs.
-    const ogTitleStr = html.match(/property="og:title"\s+content="([^"]+)"/i)?.[1] || ''
-    if (!handle && ogTitleStr) {
-      const withAt = ogTitleStr.match(/@([A-Za-z0-9._]+)/)
-      if (withAt) {
-        handle = withAt[1]
-        extractionAttempts.push({ source: 'og_title_at', hit: handle })
-      } else {
-        const xOnFormat = ogTitleStr.match(/^([A-Za-z0-9._]+)\s+on\s+(?:Instagram|Facebook|TikTok|X|Twitter)/i)
-        if (xOnFormat) {
-          handle = xOnFormat[1]
-          extractionAttempts.push({ source: 'og_title_x_on_y', hit: handle })
-        }
-      }
-    }
-    // IG-specific JSON blob fallback. Look for "username":"..." in any inline JSON.
-    if (!handle && /instagram\.com/i.test(url)) {
-      const igUserMatch = html.match(/"username"\s*:\s*"([A-Za-z0-9._]+)"/)
-      if (igUserMatch) {
-        handle = igUserMatch[1]
-        extractionAttempts.push({ source: 'ig_json_username', hit: handle })
-      } else {
-        const ownerMatch = html.match(/"owner"\s*:\s*\{\s*"username"\s*:\s*"([A-Za-z0-9._]+)"/)
-        if (ownerMatch) {
-          handle = ownerMatch[1]
-          extractionAttempts.push({ source: 'ig_json_owner', hit: handle })
-        }
-      }
-    }
-
-    if (!handle) {
-      const ogTitleSnippet = ogTitleStr.slice(0, 200)
-      const htmlSnippet = html.slice(0, 400).replace(/\s+/g, ' ')
       logger.warn({
         url,
         platform_hint: /instagram/i.test(url) ? 'instagram' : /tiktok/i.test(url) ? 'tiktok' : 'other',
         attempts: extractionAttempts,
-        og_title: ogTitleSnippet,
-        html_snippet: htmlSnippet
+        html_snippet: html.slice(0, 400).replace(/\s+/g, ' ')
       }, 'HANDLE EXTRACTION FAILED — no handle source matched')
     } else {
       logger.info({ url, handle, via: extractionAttempts.at(-1)?.source }, 'handle extracted')
@@ -613,5 +623,6 @@ module.exports = {
   isSocialUrl, ytdlpAvailable, ffmpegAvailable,
   downloadWithYtdlp, extractFrames, extractAudio,
   scrapeOgImages, scrapeAccountMetadata, resolveShortUrl,
-  makeTmpDir, cleanTmpDir
+  makeTmpDir, cleanTmpDir,
+  pickPostAuthorHandle, isScraperLoginHandle
 }
