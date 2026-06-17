@@ -42,6 +42,15 @@ test('findInText rejects malformed numbers', () => {
   assert.deepEqual(findInText('call 0612345678'), [])
 })
 
+// Production bug: the agent's real number "+234 806 667 8410" (with spaces) was
+// missed, so the bot fell back to the user's typed number. Separators must not
+// break extraction.
+test('findInText extracts numbers written with spaces / dashes / brackets', () => {
+  assert.deepEqual(findInText('~ninobrownconsultant +234 806 667 8410'), ['+2348066678410'])
+  assert.deepEqual(findInText('0803-123-4567'), ['+2348031234567'])
+  assert.deepEqual(findInText('(0803) 123.4567'), ['+2348031234567'])
+})
+
 test('extract returns confidence 100 when phones found', async () => {
   const r = await extract({ text: '+2348031234567' })
   assert.equal(r.confidence, 100)

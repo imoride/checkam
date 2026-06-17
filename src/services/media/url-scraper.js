@@ -291,24 +291,50 @@ async function extractFrames(videoPath, tmpDir, count = 4) {
   return frames
 }
 
-async function extractAudio(videoPath, tmpDir) {
-  const outPath = path.join(tmpDir, 'audio.ogg')
+// Does the video actually carry an audio stream? Distinguishes "the clip is
+// silent" from "ffmpeg failed to encode" in the logs.
+async function hasAudioStream(videoPath) {
   try {
-    await execFileP('ffmpeg', [
-      '-i', videoPath,
-      '-vn', '-acodec', 'libopus', '-ar', '16000', '-ac', '1',
-      '-t', '60',
-      '-y', outPath
-    ], { timeout: 30000 })
-    if (fs.existsSync(outPath)) {
-      return {
-        buffer: fs.readFileSync(outPath),
-        duration: await getAudioDuration(outPath)
-      }
-    }
-  } catch (err) {
-    logger.warn({ err: err.message }, 'audio extraction failed')
+    const { stdout } = await execFileP('ffprobe', [
+      '-v', 'error', '-select_streams', 'a', '-show_entries', 'stream=codec_type',
+      '-of', 'csv=p=0', videoPath
+    ], { timeout: 10000 })
+    return /audio/i.test(stdout)
+  } catch { return true } // unknown → still attempt extraction
+}
+
+// Encoder candidates, most-preferred first. libopus is smallest but is missing
+// from some minimal ffmpeg builds (e.g. Render's) — pcm_s16le (WAV) ships with
+// EVERY build, so it's the guaranteed fallback. This is bug #4: audio silently
+// failed because only libopus was attempted.
+const AUDIO_CODECS = [
+  { ext: 'ogg', args: ['-acodec', 'libopus'] },
+  { ext: 'wav', args: ['-acodec', 'pcm_s16le'] }
+]
+
+async function extractAudio(videoPath, tmpDir) {
+  if (!(await hasAudioStream(videoPath))) {
+    logger.warn({ videoPath }, 'audio extraction: clip has NO audio stream')
+    return null
   }
+  let lastErr = null
+  for (const codec of AUDIO_CODECS) {
+    const outPath = path.join(tmpDir, `audio.${codec.ext}`)
+    try {
+      await execFileP('ffmpeg', [
+        '-i', videoPath, '-vn', ...codec.args, '-ar', '16000', '-ac', '1',
+        '-t', '60', '-y', outPath
+      ], { timeout: 30000 })
+      if (fs.existsSync(outPath) && fs.statSync(outPath).size > 0) {
+        logger.info({ codec: codec.args[1], bytes: fs.statSync(outPath).size }, 'audio extracted')
+        return { buffer: fs.readFileSync(outPath), duration: await getAudioDuration(outPath) }
+      }
+    } catch (err) {
+      lastErr = err
+      logger.warn({ codec: codec.args[1], err: String(err.message).slice(0, 200) }, 'audio codec failed — trying next')
+    }
+  }
+  logger.error({ err: lastErr && String(lastErr.message).slice(0, 200) }, 'audio extraction failed on ALL codecs')
   return null
 }
 

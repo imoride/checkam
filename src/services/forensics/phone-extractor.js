@@ -23,12 +23,23 @@ function spokenToDigits(text) {
     .replace(/\b(zero|one|two|three|four|five|six|seven|eight|nine|oh|o)\b/g, (m) => DIGIT_WORDS[m] || m)
 }
 
+// Real listings write numbers with spaces, dashes, dots and brackets:
+// "+234 806 667 8410", "0803-123-4567", "(0803) 123.4567". Collapse separators
+// that sit BETWEEN digits so the regex sees one continuous number. We keep the
+// original too, so legitimately-separate numbers aren't accidentally fused.
+function collapsePhoneSeparators(text) {
+  return String(text || '').replace(/(\d)[\s().\-]+(?=\d)/g, '$1')
+}
+
 function findInText(text) {
   if (!text) return []
+  const base = String(text)
+  const spoken = spokenToDigits(base)
   const out = new Set()
-  const combined = String(text) + ' ' + spokenToDigits(text)
-  const matches = combined.match(PHONE_REGEX) || []
-  for (const m of matches) out.add(normalizeNigerianPhone(m))
+  // Search the raw text AND a separator-collapsed variant of each form.
+  for (const v of [base, collapsePhoneSeparators(base), spoken, collapsePhoneSeparators(spoken)]) {
+    for (const m of (v.match(PHONE_REGEX) || [])) out.add(normalizeNigerianPhone(m))
+  }
   return [...out]
 }
 

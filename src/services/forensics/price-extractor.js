@@ -14,22 +14,25 @@ const { computePackage } = require('./rental-package')
 // Period normaliser: most Nigerian rentals are quoted yearly. Default to that.
 const PERIOD_WORDS = {
   yearly: 'yearly', year: 'yearly', annual: 'yearly', annum: 'yearly', 'p.a': 'yearly', pa: 'yearly',
+  // Common Nigerian-listing misspellings of "annual".
+  anual: 'yearly', anually: 'yearly', annualy: 'yearly', anum: 'yearly', perannum: 'yearly',
   monthly: 'monthly', month: 'monthly', 'p.m': 'monthly', pm: 'monthly',
   weekly: 'weekly', daily: 'daily'
 }
 
 // Patterns we try, in order of confidence.
 const PATTERNS = [
-  // ₦1,600,000 / N1.6m / NGN 650k / N650,000  — explicit currency marker
+  // ₦1,600,000 / N1.6m / NGN 650k / @1.2m  — explicit price marker. "@" is the
+  // near-universal Nigerian-listing price marker ("@600k", "@1.2m" = "at price").
   {
     name: 'explicit_currency',
-    re: /(?:₦|NGN\s*|N|naira\s*)\s*([\d][\d,]*(?:\.\d+)?)\s*([kKmM])?/g,
+    re: /(?:₦|NGN\s*|N|naira\s*|@)\s*([\d][\d,]*(?:\.\d+)?)\s*([kKmM])?/g,
     confidence: 95
   },
-  // 1.6M yearly / 650k monthly  — implicit currency, period-anchored
+  // 1.6M yearly / 650k monthly / 1.2m anual  — implicit currency, period-anchored
   {
     name: 'period_anchored',
-    re: /([\d][\d,]*(?:\.\d+)?)\s*([kKmM])\s*(?:per\s*)?(yearly|monthly|year|month|annum|annual|p\.?a|p\.?m)/gi,
+    re: /([\d][\d,]*(?:\.\d+)?)\s*([kKmM])\s*(?:per\s*)?(yearly|monthly|year|month|annum|annual|anual|anually|p\.?a|p\.?m)/gi,
     confidence: 80
   },
   // 2,500,000 yearly / 1600000 monthly — full number, no currency, no suffix.
@@ -66,7 +69,7 @@ function normalizeMagnitudes(text) {
 }
 
 // Period detected in the same sentence/window — boosts confidence.
-const PERIOD_RE = /(yearly|monthly|year|month|annum|annual|p\.?a|p\.?m|daily|weekly)/i
+const PERIOD_RE = /(yearly|monthly|year|month|annum|annual|anually|anual|p\.?a|p\.?m|daily|weekly)/i
 
 function parseAmount(raw, suffix) {
   if (!raw) return null
