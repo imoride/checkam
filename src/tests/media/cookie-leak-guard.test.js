@@ -28,10 +28,10 @@ test('returns the POST owner, not the logged-in viewer account', () => {
   assert.notEqual(handle, 'owerri_declutter1')
 })
 
-test('guard rejects the login account even if it is the ONLY username on the page', () => {
-  // Worst case: the only username present is the login account (e.g. a private/
-  // gated post). The guard must return null — never the login account.
-  const html = '<script>{"viewer":{"username":"owerri_declutter1"}}</script>'
+test('guard rejects the login account even when an author-bound source yields it', () => {
+  // Defence in depth: if the login account somehow surfaces from an author-bound
+  // source (here og:title "X on Instagram"), the denylist guard still nulls it.
+  const html = '<meta property="og:title" content="owerri_declutter1 on Instagram">'
   const { handle, attempts } = pickPostAuthorHandle({
     url: 'https://www.instagram.com/reel/ABC/',
     html,
@@ -48,4 +48,18 @@ test('the post author still comes through when there is no login leak', () => {
     loginHandles: LOGIN
   })
   assert.equal(handle, 'real_agent')
+})
+
+// BUG 2: a failed/login-walled fetch where the ONLY username is the viewer and
+// there is NO post owner. Even with an EMPTY denylist (env not set), extraction
+// must return null — never the bare viewer username. This is the structural fix
+// (the bare-"username" fallback was removed), independent of SCRAPER_LOGIN_HANDLES.
+test('failed fetch (no owner, only viewer username) → handle null even with NO denylist', () => {
+  const loginWallHtml = '<script>{"config":{"viewer":{"username":"owerri_declutter1"}}}</script>'
+  const { handle } = pickPostAuthorHandle({
+    url: 'https://www.instagram.com/reel/DZceRsZgLB-/',
+    html: loginWallHtml,
+    loginHandles: new Set() // env NOT armed — structural fix must still hold
+  })
+  assert.equal(handle, null)
 })

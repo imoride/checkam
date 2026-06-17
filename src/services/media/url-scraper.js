@@ -57,15 +57,14 @@ function pickPostAuthorHandle({ url = '', html = '', loginHandles = LOGIN_HANDLE
     else if (xOn) { handle = xOn[1]; attempts.push({ source: 'og_title_x_on_y', hit: handle }) }
   }
 
-  // IG JSON — the POST OWNER first (author-bound). The bare "username" match is
-  // the leak source (it can be the logged-in viewer), so it is the LAST resort.
+  // IG JSON — the POST OWNER only (author-bound). We deliberately do NOT fall
+  // back to a bare "username" match: on a login-walled / failed fetch the only
+  // username on the page is the VIEWER (the scraper's own login account), and
+  // grabbing it produced the owerri_declutter1 leak. When there is no real post
+  // author, handle stays null — extraction failed, period.
   if (!handle && /instagram\.com/i.test(url)) {
     const owner = html.match(/"owner"\s*:\s*\{[^}]*?"username"\s*:\s*"([A-Za-z0-9._]+)"/)
     if (owner) { handle = owner[1]; attempts.push({ source: 'ig_json_owner', hit: handle }) }
-    else {
-      const bare = html.match(/"username"\s*:\s*"([A-Za-z0-9._]+)"/)
-      if (bare) { handle = bare[1]; attempts.push({ source: 'ig_json_username_fallback', hit: handle }) }
-    }
   }
 
   // ── COOKIE-LEAK GUARD (the structural guarantee) ──────────────────────────

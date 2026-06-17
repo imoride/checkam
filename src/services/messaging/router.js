@@ -297,6 +297,11 @@ async function handleDetectStep({ wa_id, message, state }) {
     return collectMessage({ wa_id, message, state })
   }
 
+  // ---- STEP 4: analysis in flight — never pop the menu, just reassure. ----
+  if (state.step === 'processing') {
+    return wa.safeSend(wa.sendText, wa_id, '⏳ Still analysing your last listing — one moment.')
+  }
+
   return startDetect(wa_id)
 }
 
@@ -372,7 +377,13 @@ async function finalizeCollection(wa_id) {
 
   const content = mediaBuffer.mergeToContent(buffer)
   await wa.safeSend(wa.sendText, wa_id, '🔬 Analysing... give me 30 seconds.')
-  await session.clear(wa_id)
+
+  // BUG 1 FIX: do NOT clear the session here. Mark it 'processing' and keep the
+  // flow so a message arriving during the ~30s analysis (or a late DONE) is
+  // handled gracefully instead of hitting dispatch's `if (!state) sendWelcome`
+  // and popping the welcome menu BEFORE the verdict. The session is cleared
+  // only once analysis settles (see processSubmissionInline).
+  await session.patch(wa_id, { step: 'processing', buffer: null })
 
   processSubmissionInline({
     user_phone: wa_id,
@@ -391,11 +402,15 @@ function urlMessage(url) {
 
 function processSubmissionInline(payload) {
   const { processSubmission } = require('../../queues/submission-processor')
-  processSubmission({ data: payload }).catch((err) => {
-    logger.error({ err: err.message, user_phone: payload.user_phone }, 'inline submission processing failed')
-    wa.safeSend(wa.sendText, payload.user_phone,
-      '⚠️ Analysis failed. Please try again in a minute.\n\n🔙 Reply MENU to return').catch(() => {})
-  })
+  processSubmission({ data: payload })
+    .catch((err) => {
+      logger.error({ err: err.message, user_phone: payload.user_phone }, 'inline submission processing failed')
+      return wa.safeSend(wa.sendText, payload.user_phone,
+        '⚠️ Analysis failed. Please try again in a minute.\n\n🔙 Reply MENU to return').catch(() => {})
+    })
+    // Clear the conversational state only AFTER the verdict (or error) is sent,
+    // so the 'processing' guard covers the whole analysis window (BUG 1 fix).
+    .finally(() => session.clear(payload.user_phone).catch(() => {}))
 }
 
 async function enqueueReportSubmission({ wa_id, message }) {

@@ -114,10 +114,22 @@ async function runAll(input = {}) {
   }
 
   // Cross-platform discovery — fan out across IG/TikTok/X/FB for the same handle.
-  out.cross_platform = await crossPlatform.discover({
-    handle: input.handle,
-    sourcePlatform: input.platform
-  }).catch((err) => ({ signal_type: 'cross_platform', value: null, confidence: 0, error: err.message }))
+  // SKIP ENTIRELY unless we have a REAL handle. A null/synthetic handle
+  // (__url:/__media:/__phone:) or a scraper login account means extraction
+  // failed — firing discovery would waste FB/TikTok/Nitter calls on a name that
+  // was never on the page (the owerri_declutter1 bug).
+  const realHandle = input.handle && !input.handle.startsWith('__') && !isScraperLoginHandle(input.handle)
+    ? input.handle
+    : null
+  if (realHandle) {
+    out.cross_platform = await crossPlatform.discover({
+      handle: realHandle,
+      sourcePlatform: input.platform
+    }).catch((err) => ({ signal_type: 'cross_platform', value: null, confidence: 0, error: err.message }))
+  } else {
+    out.cross_platform = { signal_type: 'cross_platform', value: null, confidence: 0, note: 'no real handle — discovery skipped' }
+    logger.info({ handle: input.handle || null }, 'cross-platform discovery skipped — no real handle')
+  }
 
   // Merge phones discovered in cross-platform bios into the phone signal.
   const phones = new Set(out.phone?.value || [])
