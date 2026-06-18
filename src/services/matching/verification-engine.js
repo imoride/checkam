@@ -98,6 +98,21 @@ async function registerNewListing(phone, media, ctx, log) {
   return { verdict: VERDICT.UNVERIFIED, agent: agent_id, listing_id }
 }
 
+// Is this agent a REAL, identified owner (a scraped social handle) — as opposed
+// to a synthetic self-registration key (__phone:/__media:/__url:) created from an
+// unverified submission? Only a real identity may be claimed as a stolen owner.
+async function isIdentifiedOwner(agentId) {
+  if (!agentId) return false
+  const { data, error } = await supabase
+    .from('agents')
+    .select('primary_handle, status')
+    .eq('id', agentId)
+    .maybeSingle()
+  if (error || !data) return false
+  const handle = String(data.primary_handle || '')
+  return handle.length > 0 && !handle.startsWith('__')
+}
+
 // Orchestrator. Fresh session per request.
 //
 // IDENTITY comes from strong media signals (who owns this video/photo). The
@@ -126,12 +141,19 @@ async function orchestrate({ phone = null, signals = {}, url = null, ctx = {}, l
   const listing = [...new Set((listingPhones || []).filter(Boolean))]
   const phoneOnListing = !!phone && listing.includes(phone)
 
+  // A media match only counts as theft if the matched owner is a REAL,
+  // identified party (a scraped social handle) — NOT a synthetic, unverified
+  // self-registration (__phone:/__media:/__url:). Without this, the bot's own
+  // prior test entries get "revealed" as the stolen owner — and it paywalls
+  // your own number back to you. STOLEN must never fire on a ghost.
+  const stolenOwner = (mediaOwner && await isIdentifiedOwner(mediaOwner)) ? mediaOwner : null
+
   let result
   if (phoneOnListing) {
     const reg = await registerNewListing(phone, media, { ...ctx, signals, url }, session.log)
     result = { verdict: VERDICT.VERIFIED, ownerAgentId: mediaOwner || reg.agent, listingId: reg.listing_id, registered: true }
-  } else if (mediaOwner) {
-    result = { verdict: VERDICT.STOLEN, ownerAgentId: mediaOwner }
+  } else if (stolenOwner) {
+    result = { verdict: VERDICT.STOLEN, ownerAgentId: stolenOwner }
   } else if (listing.length) {
     // Register the media under the listing's OWN number (the claimed owner) so a
     // future submission by the real owner verifies, and a thief is caught.

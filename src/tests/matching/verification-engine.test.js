@@ -14,8 +14,14 @@ require('module')._cache[require.resolve('../../services/matching/earliest-poste
 require('module')._cache[require.resolve('../../services/matching/upsert-listing')] = {
   exports: { upsertAgentAndListing: async () => ({ agent_id: 'new-agent', listing_id: 'new-listing' }) }
 }
+let agentRows = {} // agent_id -> { primary_handle, status }
 require('module')._cache[require.resolve('../../config/supabase')] = {
-  exports: { from: () => ({ upsert: async () => ({ error: null }) }) }
+  exports: {
+    from: () => ({
+      upsert: async () => ({ error: null }),
+      select: () => ({ eq: (_c, id) => ({ maybeSingle: async () => ({ data: agentRows[id] || null, error: null }) }) })
+    })
+  }
 }
 
 const { orchestrate, mediaAttribution, mediaFingerprints, scoreOf } = require('../../services/matching/verification-engine')
@@ -54,9 +60,21 @@ test('UNVERIFIED — no number could be read from the listing', async () => {
   assert.equal(r.verdict, 'UNVERIFIED')
 })
 
-test('STOLEN_LISTING — media belongs to a different registered agent', async () => {
+test('STOLEN_LISTING — media belongs to a different REAL (identified) agent', async () => {
+  agentRows = { 'agent-X': { primary_handle: 'precious_homes', status: 'verified' } }
   stubHits = [{ agent_id: 'agent-X', signal: 'image_fingerprint', evidence: { distance: 1 }, observed_at: '2026-06-01' }]
-  const r = await orchestrate({ phone: FAKE, signals: {}, listingPhones: [REAL] })
+  const r = await orchestrate({ phone: FAKE, signals: {}, listingPhones: [] })
   assert.equal(r.verdict, 'STOLEN_LISTING')
   assert.equal(r.ownerAgentId, 'agent-X')
+})
+
+// THE PRODUCTION DISASTER: a match against the bot's OWN unverified self-
+// registration (__phone:) must NEVER become a paid "stolen owner". It must
+// downgrade to UNVERIFIED — never paywall your own fake number back to you.
+test('GHOST owner — synthetic __phone self-registration never triggers STOLEN', async () => {
+  agentRows = { ghost: { primary_handle: '__phone:+2349030216602', status: 'unverified' } }
+  stubHits = [{ agent_id: 'ghost', signal: 'image_fingerprint', evidence: { distance: 1 }, observed_at: '2026-06-01' }]
+  const r = await orchestrate({ phone: FAKE, signals: {}, listingPhones: [] })
+  assert.equal(r.verdict, 'UNVERIFIED')   // NOT stolen, NOT paywalled
+  assert.notEqual(r.verdict, 'STOLEN_LISTING')
 })

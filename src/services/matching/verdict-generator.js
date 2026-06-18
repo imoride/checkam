@@ -363,12 +363,14 @@ function unverifiedVerdict({ submittedPhone, owner, submission, ownerHandleStr }
   const location = submission?.location || null
 
   let body = '🆕 Could not verify\n\n'
-  body += 'We could not read any phone number from this listing, so we cannot check the number you gave.\n\n'
-  body += `The number you gave: ${submittedPhone ? formatPhone(submittedPhone) : 'not detected'}\n`
+  body += 'I could not find any way to identify who posted this — no link, no phone number written on it, and no clear voice. '
+  body += 'So I cannot confirm the number you gave belongs to the real owner.\n\n'
+  body += `The number you gave: ${submittedPhone ? formatPhone(submittedPhone) : 'not detected'} — NOT confirmed\n`
   if (tag) body += `👤 Poster: ${tag}\n`
   if (price) body += `💰 Asking: ${price}\n`
   if (location) body += `📍 Location: ${location}\n`
-  body += '\nBe careful. Inspect the house in person and meet the owner before paying anything.'
+  body += '\nBe very careful. Ask the agent for their social media page or a post with their number on it, '
+  body += 'and always inspect the house in person and meet the owner before paying anything.'
 
   return { verdict_type: 'UNVERIFIED', confidence: 0, requires_payment: false, agents: owner ? [owner] : [], message: body }
 }

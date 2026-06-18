@@ -45,7 +45,8 @@ test('UNVERIFIED — no number readable; never claims verified', () => {
   const v = unverifiedVerdict({ submittedPhone: FAKE, owner: null, submission: { price: 1200000 }, ownerHandleStr: null })
   assert.equal(v.verdict_type, 'UNVERIFIED')
   assert.equal(v.requires_payment, false)
-  assert.match(v.message, /could not read any phone number/i)
+  assert.match(v.message, /could not find any way to identify/i)
+  assert.match(v.message, /NOT confirmed/)
   assert.doesNotMatch(v.message, /✅ Verified/)
 })
 
