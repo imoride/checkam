@@ -25,9 +25,10 @@ const { collectPropertyHits, rankEarliest } = require('./earliest-poster')
 const { upsertAgentAndListing } = require('./upsert-listing')
 
 const VERDICT = {
-  VERIFIED: 'VERIFIED',
-  STOLEN: 'STOLEN_LISTING',
-  UNVERIFIED: 'UNVERIFIED'
+  VERIFIED: 'VERIFIED',     // the submitted phone IS a number on the listing
+  MISMATCH: 'MISMATCH',     // the listing HAS a number, but NOT the one submitted
+  STOLEN: 'STOLEN_LISTING', // the media belongs to a DIFFERENT registered agent
+  UNVERIFIED: 'UNVERIFIED'  // no number could be read from the listing at all
 }
 
 // A media-only fingerprint set. Deliberately excludes the phone — Layer 2 uses
@@ -60,37 +61,8 @@ function scoreOf(hit) {
 
 const CONFIDENCE_THRESHOLD = 1 // >=1 strong, pre-thresholded hit = attributable
 
-// Resolve a phone to the agent(s) that own it. The ONLY place a phone touches
-// the agent graph as a lookup key (Layer 1).
-async function resolveAgentsByPhone(phone) {
-  if (!phone) return []
-  const { data, error } = await supabase
-    .from('agent_phones')
-    .select('agent_id')
-    .eq('phone_e164', phone)
-    .limit(5)
-  if (error || !data?.length) return []
-  return [...new Set(data.map((r) => r.agent_id).filter(Boolean))]
-}
-
-// LAYER 1 — does the submitted phone own media that matches this listing?
-async function phoneLookup(phone, hits, log) {
-  const agentIds = await resolveAgentsByPhone(phone)
-  if (!agentIds.length) {
-    log.push({ layer: 1, result: 'NOT_FOUND' })
-    return { verdict: 'NOT_FOUND', agent: null }
-  }
-  const hitAgents = new Set(hits.map((h) => h.agent_id))
-  const match = agentIds.find((id) => hitAgents.has(id))
-  if (match) {
-    log.push({ layer: 1, result: 'VERIFIED', agent_id: match })
-    return { verdict: 'VERIFIED', agent: match }
-  }
-  log.push({ layer: 1, result: 'MISMATCH', phone_agents: agentIds })
-  return { verdict: 'MISMATCH', agent: agentIds[0] }
-}
-
-// LAYER 2 — attribute the media to whichever agent owns it. NEVER reads phone.
+// Media attribution — attribute the media to whichever agent owns it. NEVER
+// reads phone.
 function mediaAttribution(hits, log) {
   for (const h of hits) {
     log.push({ layer: 2, agent_id: h.agent_id, fp_type: h.signal, score: scoreOf(h) })
@@ -127,54 +99,65 @@ async function registerNewListing(phone, media, ctx, log) {
 }
 
 // Orchestrator. Fresh session per request.
-async function orchestrate({ phone = null, signals = {}, url = null, ctx = {} } = {}) {
+//
+// IDENTITY comes from strong media signals (who owns this video/photo). The
+// submitted phone is then CROSS-CHECKED against the REAL numbers on the listing
+// (caption + bio). A phone is NEVER "verified" just because the same phone+video
+// was submitted here before — that circular basis has been removed.
+//
+//   submitted phone IS on the listing            → VERIFIED
+//   media owned by a DIFFERENT registered agent   → STOLEN_LISTING
+//   listing HAS a number, but not the submitted   → MISMATCH
+//   no number readable from the listing           → UNVERIFIED
+async function orchestrate({ phone = null, signals = {}, url = null, ctx = {}, listingPhones = [], ownerHandle = null } = {}) {
   const session = { phone, log: [] }
   const media = mediaFingerprints(signals, url)
 
-  // Single phone-free media pass shared by Layers 1 and 2.
   const hits = await collectPropertyHits({
     url: media.url,
     imageFingerprints: media.imageFingerprints,
     voiceEmbedding: media.voiceEmbedding,
     audioFingerprint: media.audioFingerprint
   })
+  const { agent: mediaOwner } = mediaAttribution(hits, session.log)
 
-  const l1 = await phoneLookup(phone, hits, session.log)
+  // The REAL numbers that appear on the listing itself (caption text + profile
+  // bio). This — not the DB — is what a submitted phone must match to verify.
+  const listing = [...new Set((listingPhones || []).filter(Boolean))]
+  const phoneOnListing = !!phone && listing.includes(phone)
 
   let result
-  if (l1.verdict === 'VERIFIED') {
-    result = { verdict: VERDICT.VERIFIED, ownerAgentId: l1.agent }
-  } else if (l1.verdict === 'MISMATCH') {
-    const l2 = mediaAttribution(hits, session.log)
-    result = { verdict: VERDICT.STOLEN, ownerAgentId: l2.agent }
+  if (phoneOnListing) {
+    const reg = await registerNewListing(phone, media, { ...ctx, signals, url }, session.log)
+    result = { verdict: VERDICT.VERIFIED, ownerAgentId: mediaOwner || reg.agent, listingId: reg.listing_id, registered: true }
+  } else if (mediaOwner) {
+    result = { verdict: VERDICT.STOLEN, ownerAgentId: mediaOwner }
+  } else if (listing.length) {
+    // Register the media under the listing's OWN number (the claimed owner) so a
+    // future submission by the real owner verifies, and a thief is caught.
+    const reg = await registerNewListing(listing[0], media, { ...ctx, signals, url }, session.log)
+    result = { verdict: VERDICT.MISMATCH, ownerAgentId: reg.agent, listingId: reg.listing_id, registered: true }
   } else {
-    // NOT_FOUND
-    const l2 = mediaAttribution(hits, session.log)
-    if (l2.agent && l2.confidence >= CONFIDENCE_THRESHOLD) {
-      result = { verdict: VERDICT.STOLEN, ownerAgentId: l2.agent }
-    } else {
-      const reg = await registerNewListing(phone, media, { ...ctx, signals, url }, session.log)
-      result = { verdict: VERDICT.UNVERIFIED, ownerAgentId: reg.agent, listingId: reg.listing_id, registered: true }
-    }
+    const reg = await registerNewListing(phone, media, { ...ctx, signals, url }, session.log)
+    result = { verdict: VERDICT.UNVERIFIED, ownerAgentId: reg.agent, listingId: reg.listing_id, registered: true }
   }
 
   logger.info({
     verdict: result.verdict,
-    layer1: l1.verdict,
-    hits: hits.length,
-    iterations: session.log.length
+    media_owner: mediaOwner || null,
+    phone_on_listing: phoneOnListing,
+    listing_phones: listing.length,
+    hits: hits.length
   }, 'verification engine result')
 
-  return { ...result, hits: hits.length, log: session.log }
+  return { ...result, listingPhones: listing, ownerHandle, hits: hits.length, log: session.log }
 }
 
 module.exports = {
   orchestrate,
   // exported for unit tests
-  phoneLookup,
   mediaAttribution,
   registerNewListing,
-  resolveAgentsByPhone,
   scoreOf,
   mediaFingerprints,
   VERDICT,

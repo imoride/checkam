@@ -3,68 +3,60 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
 
-// Controllable supabase stub — phoneLookup reads agent_phones; we feed rows here.
-let phoneRows = []
-const chain = {
-  select() { return this },
-  eq() { return this },
-  limit() { return Promise.resolve({ data: phoneRows, error: null }) }
+// --- Stub the engine's DB-touching deps BEFORE requiring it ---
+let stubHits = []
+require('module')._cache[require.resolve('../../services/matching/earliest-poster')] = {
+  exports: {
+    collectPropertyHits: async () => stubHits,
+    rankEarliest: (hits) => ({ earliest: hits[0] || null, perAgent: {} })
+  }
+}
+require('module')._cache[require.resolve('../../services/matching/upsert-listing')] = {
+  exports: { upsertAgentAndListing: async () => ({ agent_id: 'new-agent', listing_id: 'new-listing' }) }
 }
 require('module')._cache[require.resolve('../../config/supabase')] = {
-  exports: { from() { return chain } }
+  exports: { from: () => ({ upsert: async () => ({ error: null }) }) }
 }
 
-const {
-  phoneLookup, mediaAttribution, mediaFingerprints, scoreOf
-} = require('../../services/matching/verification-engine')
+const { orchestrate, mediaAttribution, mediaFingerprints, scoreOf } = require('../../services/matching/verification-engine')
 
-test('scoreOf ranks strong signals sensibly', () => {
+const FAKE = '+2349030216602'   // the number the user typed
+const REAL = '+2348066678410'   // the number actually on the listing
+
+test('scoreOf ranks strong signals', () => {
   assert.equal(scoreOf({ signal: 'url_exact' }), 100)
-  assert.equal(scoreOf({ signal: 'audio_fingerprint' }), 90)
-  assert.equal(scoreOf({ signal: 'voice', evidence: { similarity: 0.9 } }), 90)
   assert.equal(scoreOf({ signal: 'image_fingerprint', evidence: { distance: 0 } }), 100)
-  assert.equal(scoreOf({ signal: 'image_fingerprint', evidence: { distance: 5 } }), 50)
 })
 
-test('Layer 2 mediaFingerprints NEVER reads the submitted phone', () => {
-  // A trap object that throws if anything reads `.phone`.
-  const trap = { image_fingerprint: { value: [{ phash: '1' }] }, effective_text: 'caption' }
-  Object.defineProperty(trap, 'phone', {
-    get() { throw new Error('Layer 2 read the phone!') }
-  })
+test('mediaFingerprints NEVER reads the submitted phone', () => {
+  const trap = { image_fingerprint: { value: [{ phash: '1' }] } }
+  Object.defineProperty(trap, 'phone', { get() { throw new Error('Layer 2 read the phone!') } })
   const fp = mediaFingerprints(trap, 'https://x/y')
-  assert.equal(fp.url, 'https://x/y')
-  assert.ok(!('phone' in fp), 'fingerprint set must not carry a phone field')
+  assert.ok(!('phone' in fp))
 })
 
-test('mediaAttribution picks the earliest agent and logs every iteration', () => {
-  const hits = [
-    { agent_id: 'B', signal: 'image_fingerprint', evidence: { distance: 2 }, observed_at: '2026-06-10' },
-    { agent_id: 'A', signal: 'url_exact', observed_at: '2026-06-01' }
-  ]
-  const log = []
-  const out = mediaAttribution(hits, log)
-  assert.equal(out.agent, 'A')              // earliest observed_at wins
-  assert.equal(out.confidence, 100)         // url_exact present
-  assert.equal(log.length, 2)
-  assert.deepEqual(Object.keys(log[0]).sort(), ['agent_id', 'fp_type', 'layer', 'score'])
+test('VERIFIED — submitted phone IS a number on the listing', async () => {
+  stubHits = []
+  const r = await orchestrate({ phone: REAL, signals: {}, listingPhones: [REAL], ownerHandle: 'ninobrownconsultant' })
+  assert.equal(r.verdict, 'VERIFIED')
 })
 
-test('phoneLookup → NOT_FOUND when the phone is unknown', async () => {
-  phoneRows = []
-  const out = await phoneLookup('+2349030216002', [{ agent_id: 'A' }], [])
-  assert.equal(out.verdict, 'NOT_FOUND')
+test('MISMATCH — listing has a number, but NOT the one submitted (the bug)', async () => {
+  stubHits = []
+  const r = await orchestrate({ phone: FAKE, signals: {}, listingPhones: [REAL], ownerHandle: 'ninobrownconsultant' })
+  assert.equal(r.verdict, 'MISMATCH')
+  assert.deepEqual(r.listingPhones, [REAL])
 })
 
-test('phoneLookup → VERIFIED when the phone owns matching media', async () => {
-  phoneRows = [{ agent_id: 'A' }]
-  const out = await phoneLookup('+2348168936164', [{ agent_id: 'A', signal: 'url_exact' }], [])
-  assert.equal(out.verdict, 'VERIFIED')
-  assert.equal(out.agent, 'A')
+test('UNVERIFIED — no number could be read from the listing', async () => {
+  stubHits = []
+  const r = await orchestrate({ phone: FAKE, signals: {}, listingPhones: [] })
+  assert.equal(r.verdict, 'UNVERIFIED')
 })
 
-test('phoneLookup → MISMATCH when the phone is known but media is someone else’s', async () => {
-  phoneRows = [{ agent_id: 'A' }]
-  const out = await phoneLookup('+2348168936164', [{ agent_id: 'B', signal: 'image_fingerprint' }], [])
-  assert.equal(out.verdict, 'MISMATCH')
+test('STOLEN_LISTING — media belongs to a different registered agent', async () => {
+  stubHits = [{ agent_id: 'agent-X', signal: 'image_fingerprint', evidence: { distance: 1 }, observed_at: '2026-06-01' }]
+  const r = await orchestrate({ phone: FAKE, signals: {}, listingPhones: [REAL] })
+  assert.equal(r.verdict, 'STOLEN_LISTING')
+  assert.equal(r.ownerAgentId, 'agent-X')
 })

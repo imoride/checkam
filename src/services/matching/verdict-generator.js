@@ -298,69 +298,79 @@ function revealMessage(agents) {
 // UNVERIFIED) from the phone-vs-media layers. This renders the WhatsApp message
 // for that decision. We only ever display fields we actually have — never
 // invent a phone, price, or location.
-async function renderVerificationVerdict({ type, ownerAgentId = null, submittedPhone = null, submission = {} } = {}) {
+async function renderVerificationVerdict({ type, ownerAgentId = null, submittedPhone = null, submission = {}, listingPhones = [], ownerHandle: ownerHandleStr = null } = {}) {
   const owner = ownerAgentId ? await enrichAgent(ownerAgentId) : null
-  if (type === 'VERIFIED') return verifiedVerdict({ owner, submittedPhone, submission })
+  const ctx = { owner, submittedPhone, submission, listingPhones, ownerHandleStr }
+  if (type === 'VERIFIED') return verifiedVerdict(ctx)
+  if (type === 'MISMATCH') return mismatchVerdict(ctx)
   if (type === 'STOLEN_LISTING') return stolenListingVerdict({ owner, submission })
-  return unverifiedVerdict({ submittedPhone, owner, submission })
+  return unverifiedVerdict(ctx)
 }
 
-// Display label for an agent, never leaking a synthetic identity key.
-function ownerHandle(owner) {
-  if (!owner) return null
-  const h = owner.primary_handle
+// Display label for the owner — prefer the scraped handle, never a synthetic key.
+function ownerLabel({ ownerHandleStr, owner }) {
+  if (ownerHandleStr && !ownerHandleStr.startsWith('__')) return '@' + String(ownerHandleStr).replace(/^@/, '')
+  const h = owner?.primary_handle
   if (h && !h.startsWith('__')) return '@' + h.replace(/^@/, '')
-  if (owner.display_name && !/: unverified$/i.test(owner.display_name) && !owner.display_name.startsWith('__')) {
+  if (owner?.display_name && !/: unverified$/i.test(owner.display_name) && !owner.display_name.startsWith('__')) {
     return owner.display_name
   }
   return null
 }
 
-// VERIFIED — the submitted phone owns media that matches this listing.
-function verifiedVerdict({ owner, submittedPhone, submission }) {
-  const phone = owner?.phones?.[0] || submittedPhone
-  const tag = ownerHandle(owner)
+// VERIFIED — the number the user gave is genuinely ON the listing.
+function verifiedVerdict({ owner, submittedPhone, submission, listingPhones, ownerHandleStr }) {
+  const tag = ownerLabel({ ownerHandleStr, owner })
+  const phone = submittedPhone || listingPhones?.[0]
   const price = submission?.price ? NAIRA_DIRECT(submission.price) : null
   const location = submission?.location || null
-  const platforms = (owner?.platforms || []).map((p) => PLATFORM_LABELS[p] || p)
-    .filter((p) => p && p !== 'phone')
 
   let body = '✅ Verified\n\n'
-  body += 'This phone is the registered owner of this listing.\n\n'
-  if (tag) body += `Agent: ${tag}\n`
-  body += `Phone: ${phone ? formatPhone(phone) : 'not detected'}\n`
-  if (price) body += `Asking: ${price}\n`
-  if (platforms.length) body += `Also on: ${platforms.join(', ')}\n`
-  if (location) body += `Location: ${location}\n`
-  body += '\nSafer to proceed. Still inspect in person.'
+  body += 'The number you gave is the same number on this listing.\n\n'
+  if (tag) body += `👤 Owner: ${tag}\n`
+  body += `📞 Phone: ${phone ? formatPhone(phone) : 'not detected'}\n`
+  if (price) body += `💰 Asking: ${price}\n`
+  if (location) body += `📍 Location: ${location}\n`
+  body += '\nSafer to proceed. Still inspect in person before paying.'
 
-  return {
-    verdict_type: 'VERIFIED',
-    confidence: 95,
-    requires_payment: false,
-    agents: owner ? [owner] : [],
-    message: body
-  }
+  return { verdict_type: 'VERIFIED', confidence: 95, requires_payment: false, agents: owner ? [owner] : [], message: body }
 }
 
-// UNVERIFIED — phone unknown and media unseen. Registered for future matching.
-function unverifiedVerdict({ submittedPhone, owner, submission }) {
+// MISMATCH — the listing HAS a number, but NOT the one the user gave. This is
+// the exact warning that was missing: tell them, and show the REAL contact
+// (which is public on the post anyway, so no paywall).
+function mismatchVerdict({ owner, submittedPhone, submission, listingPhones, ownerHandleStr }) {
+  const tag = ownerLabel({ ownerHandleStr, owner })
+  const real = (listingPhones || []).filter(Boolean)
+  const price = submission?.price ? NAIRA_DIRECT(submission.price) : null
+
+  let body = '⚠️ This number does NOT match the listing\n\n'
+  body += `The number you gave: ${submittedPhone ? formatPhone(submittedPhone) : '(none)'}\n\n`
+  body += 'But the number on this post is:\n'
+  for (const p of real.slice(0, 3)) body += `📞 ${formatPhone(p)}\n`
+  if (tag) body += `👤 ${tag}\n`
+  if (price) body += `💰 Asking: ${price}\n`
+  body += '\nBe careful — whoever gave you that number did NOT post this house. '
+  body += 'Only deal with the number on the post, and always inspect in person before paying.'
+
+  return { verdict_type: 'MISMATCH', confidence: 80, requires_payment: false, agents: owner ? [owner] : [], message: body }
+}
+
+// UNVERIFIED — no number could be read from the listing, so nothing to compare.
+function unverifiedVerdict({ submittedPhone, owner, submission, ownerHandleStr }) {
+  const tag = ownerLabel({ ownerHandleStr, owner })
   const price = submission?.price ? NAIRA_DIRECT(submission.price) : null
   const location = submission?.location || null
 
-  let body = '🆕 New listing — not in our records yet.\n\n'
-  body += `Phone: ${submittedPhone ? formatPhone(submittedPhone) : 'not detected'}\n`
-  if (price) body += `Asking: ${price}\n`
-  if (location) body += `Location: ${location}\n`
-  body += '\nWe can’t verify this yet. Inspect in person before paying.'
+  let body = '🆕 Could not verify\n\n'
+  body += 'We could not read any phone number from this listing, so we cannot check the number you gave.\n\n'
+  body += `The number you gave: ${submittedPhone ? formatPhone(submittedPhone) : 'not detected'}\n`
+  if (tag) body += `👤 Poster: ${tag}\n`
+  if (price) body += `💰 Asking: ${price}\n`
+  if (location) body += `📍 Location: ${location}\n`
+  body += '\nBe careful. Inspect the house in person and meet the owner before paying anything.'
 
-  return {
-    verdict_type: 'UNVERIFIED',
-    confidence: 0,
-    requires_payment: false,
-    agents: owner ? [owner] : [],
-    message: body
-  }
+  return { verdict_type: 'UNVERIFIED', confidence: 0, requires_payment: false, agents: owner ? [owner] : [], message: body }
 }
 
 // STOLEN_LISTING — the media belongs to a DIFFERENT, known owner. Lock them.
@@ -423,6 +433,7 @@ module.exports = {
   noMatchVerdict,
   knownScammerVerdict,
   verifiedVerdict,
+  mismatchVerdict,
   stolenListingVerdict,
   unverifiedVerdict
 }

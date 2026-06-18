@@ -117,14 +117,22 @@ async function processSubmission(job) {
         type: 'UNVERIFIED', ownerAgentId: null, submittedPhone: agentPhone, submission
       })
     } else {
-      // 5. VERIFICATION ENGINE — phone is the identity key (Layers 1 & 3);
-      //    Layer 2 attributes the media WITHOUT ever seeing the phone.
+      // 5. VERIFICATION ENGINE. The REAL numbers on the listing itself (caption
+      //    + profile bio) are what the submitted phone is cross-checked against —
+      //    NOT the DB. Identity (who owns the media) is from strong signals.
+      const captionPhones = signals.phone?.value || []
+      const bioPhones = signals.cross_platform?.value?.phones_from_bios || []
+      const listingPhones = [...new Set([...captionPhones, ...bioPhones].filter(Boolean))]
+      const ownerHandle = resolved.handle || signals.screenshot_handle?.value || null
+
       engineResult = await orchestrate({
         phone: agentPhone,
         signals,
         url,
+        listingPhones,
+        ownerHandle,
         ctx: {
-          handle: resolved.handle || signals.screenshot_handle?.value || null, // display only
+          handle: ownerHandle, // display only
           platform: resolved.platform || null,
           price: submission.price,
           postedAt: resolved.postedAt
@@ -136,7 +144,9 @@ async function processSubmission(job) {
         type: engineResult.verdict,
         ownerAgentId: engineResult.ownerAgentId,
         submittedPhone: agentPhone,
-        submission
+        submission,
+        listingPhones: engineResult.listingPhones || [],
+        ownerHandle: engineResult.ownerHandle || null
       })
     }
 

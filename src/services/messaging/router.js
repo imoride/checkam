@@ -568,8 +568,9 @@ async function handleAccount(wa_id) {
 
     const labels = {
       VERIFIED: '✅ Verified',
+      MISMATCH: '⚠️ Number did not match',
       STOLEN_LISTING: '⚠️ Possible stolen listing',
-      UNVERIFIED: '🆕 New listing',
+      UNVERIFIED: '🆕 Could not verify',
       KNOWN_SCAMMER: '🚨 Known scammer'
     }
 
